@@ -52,6 +52,9 @@ pub struct Shell {
     woken_for: Arc<Mutex<Option<Instant>>>,
     screenshots: Vec<egui::ScreenshotCallback>,
     title: String,
+    /// air/OS Mobile: the touch layout's presentation, metrics, native sheets and state; the app
+    /// draws its panels with it (`touch_api::set_layout`) while the window is in MobileShell.
+    touch: std::rc::Rc<std::cell::RefCell<crate::touch::light::State>>,
 }
 
 /// egui's cursor as one of Haiku's `BCursorID`s.
@@ -196,6 +199,10 @@ impl Shell {
             woken_for,
             screenshots: Vec::new(),
             title: String::new(),
+            touch: std::rc::Rc::new(std::cell::RefCell::new(crate::touch::light::State {
+                touch: crate::touch::Touch::new(ui_scale),
+                layout: crate::touch::light::Layout::default(),
+            })),
         })
     }
 
@@ -376,7 +383,13 @@ impl Shell {
                 host::window_command(WindowCommand::Activate);
             }
             kind::DIALOG_ANSWER => services::answer(ev.id, ev.x != 0.0, &text),
-            kind::COLORS => self.check_density(),
+            kind::COLORS => {
+                self.check_density();
+                self.touch.borrow_mut().touch.refresh();
+            }
+            // MobileShell switched the window's presentation (it can repeat).
+            kind::MOBILE_VIEW => self.set_mobile(ev.x != 0.0),
+            kind::SHEET_ANSWER => self.touch.borrow_mut().touch.answer(ev.id, ev.buttons),
             // The next frame picks up the new size, position or state.
             kind::RESIZED | kind::MOVED | kind::MINIMIZED => {}
             // A panel's answer after its caller stopped waiting has nobody to go to.
@@ -484,6 +497,25 @@ impl Shell {
     fn logic(&mut self, ctx: &egui::Context) {
         self.app.logic(ctx);
         self.writer.tick(&mut self.app, ctx);
+    }
+
+    /// The touch layout (air/OS Mobile) or the desktop's.
+    fn set_mobile(&mut self, mobile: bool) {
+        let mut st = self.touch.borrow_mut();
+        if mobile == st.touch.mobile {
+            return;
+        }
+        log::info!(target: "lightcraft_haiku", "{} layout", if mobile { "touch" } else { "desktop" });
+        st.touch.mobile = mobile;
+        st.touch.refresh();
+        drop(st);
+        if mobile {
+            let touch = self.touch.clone();
+            lightcraft_ui_egui::touch_api::set_layout(Some(Box::new(move |app, ui| crate::touch::light::frame(app, ui, &mut touch.borrow_mut()))));
+        } else {
+            lightcraft_ui_egui::touch_api::set_layout(None);
+        }
+        self.ctx.request_repaint();
     }
 
     fn frame(&mut self) {

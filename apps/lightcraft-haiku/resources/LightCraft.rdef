@@ -5,6 +5,9 @@ resource(2, "BEOS:TYPE") #'MIMS' "application/x-vnd.Be-elfexecutable";
 // it runs arrive in it as B_REFS_RECEIVED, and a launch from Terminal hands its
 // arguments over (B_ARGV_RECEIVED) and ends.
 resource app_flags B_SINGLE_LAUNCH;
+
+// air/OS Mobile: the main window has a touch layout (src/touch, MobileKit.h).
+resource(1, "Mobile Kit") #'MOBV' $"01";
 resource app_version {
     major = 0, middle = 18, minor = 0, variety = B_APPV_DEVELOPMENT, internal = 1,
     short_info = "LightCraft 0.18.0",

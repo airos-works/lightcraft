@@ -59,6 +59,8 @@ mod present;
 mod services;
 #[cfg(target_os = "haiku")]
 mod shell;
+// air/OS Mobile's touch layout (MobileShell).
+mod touch;
 
 #[cfg(not(target_os = "haiku"))]
 fn main() {

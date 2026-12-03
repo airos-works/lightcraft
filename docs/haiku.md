@@ -9,6 +9,13 @@ Rust engine and egui UI run inside a Be API host adapted from PhotoCraft and
 PdfCraft. This small isolated host provides the window, input, clipboard, Tracker
 file references, native file panels and desktop integration.
 
+## air/OS Mobile (touch layout)
+
+Since `0.18.0~airos1-5`, under MobileShell the window switches to a touch layout after Lightroom mobile:
+the library grid (a tap opens a photo), and the edit view with the photo fitted,
+before/after, and the Light, Color, Effects and Detail sliders in a sheet; ⋯ is
+the share sheet with Export. See [mobile.md](mobile.md).
+
 ## Build and package
 
 The scripts use a Haiku x86_64 cross toolchain, a matching sysroot and Haiku's

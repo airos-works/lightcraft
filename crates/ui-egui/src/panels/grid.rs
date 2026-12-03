@@ -992,7 +992,8 @@ fn cell_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Res
         };
         let _ = app.run("library.select", json!({"ids": [id.0], "mode": mode}));
     }
-    if resp.double_clicked() {
+    // a touch screen (air/OS Mobile) opens the photo on a tap
+    if resp.double_clicked() || (resp.clicked() && crate::touch_api::tap_opens()) {
         let _ = app.run("library.select", json!({"ids": [id.0]}));
         let _ = app.run("view.detail", json!({}));
     }
