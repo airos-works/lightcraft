@@ -1457,20 +1457,89 @@ Mirrored(Glyph glyph)
 	}
 }
 
+// The server draws shapes at the display density. Snap small, repeated
+// features in screen coordinates so their widths do not depend on where
+// the view landed. Bitmap-backed views still draw at their own resolution.
+// Older SDKs have no DeviceScale().
+template<class Screen>
+inline auto
+ScreenDensity(int) -> decltype(Screen().DeviceScale())
+{
+	static Screen screen;
+	return screen.DeviceScale();
+}
+
+
+template<class Screen>
+inline float
+ScreenDensity(...)
+{
+	return 1;
+}
+
+
+inline float
+DrawingDensity(BView* view)
+{
+	if (view->Window() == NULL || view->Window()->IsOffscreenWindow())
+		return 1;
+	return ScreenDensity<BScreen>(0);
+}
+
+
+// A separator over a painted surface. StrokeLine covers either one or
+// two columns at 150%, depending on the column's position. A filled path
+// can instead place both edges on physical pixel boundaries.
+inline void
+DrawDivider(BView* view, BPoint from, BPoint to)
+{
+	float scale = DrawingDensity(view);
+	if (scale == floorf(scale)) {
+		view->StrokeLine(from, to);
+		return;
+	}
+
+	BPoint origin = view->ConvertToScreen(B_ORIGIN);
+	float left = floorf((origin.x + from.x) * scale);
+	float bottom = floorf((origin.y + to.y + 1) * scale);
+	// Draw bottom rules inwards so the next row cannot cover them.
+	float top = from.y == to.y ? bottom - roundf(scale)
+		: floorf((origin.y + from.y) * scale);
+	float right = from.x == to.x ? left + roundf(scale)
+		: floorf((origin.x + to.x + 1) * scale);
+	BShape line;
+	line.MoveTo(BPoint(left / scale, top / scale) - origin);
+	line.LineTo(BPoint(right / scale, top / scale) - origin);
+	line.LineTo(BPoint(right / scale, bottom / scale) - origin);
+	line.LineTo(BPoint(left / scale, bottom / scale) - origin);
+	line.Close();
+	view->PushState();
+	view->MovePenTo(B_ORIGIN);
+	view->FillShape(&line);
+	view->PopState();
+}
+
+
 // Keep key gaps and the space bar on the pixel grid at toolbar sizes.
 // The keys are holes in a single silhouette, including on gradient fills.
 inline void
-KeyboardShape(BShape& shape, BRect rect)
+KeyboardShape(BView* view, BShape& shape, BRect rect)
 {
 	float size = fminf(rect.Width(), rect.Height());
 	float pitch = size < 17 ? floorf(size / 4) : roundf(size / 6);
+	float density = DrawingDensity(view);
 	float key = floorf(pitch * 0.6f);
+	pitch = roundf(pitch * density) / density;
+	key = roundf(key * density) / density;
 	float gap = pitch - key;
 	int columns = size >= 17 ? 5 : 3;
 	float width = pitch * columns + gap;
 	float height = pitch * 3 + gap;
-	float x = roundf((rect.left + rect.right + 1 - width) / 2);
-	float y = roundf((rect.top + rect.bottom + 1 - height) / 2);
+	BPoint origin = density == 1 ? B_ORIGIN : view->ConvertToScreen(B_ORIGIN);
+	float x = (rect.left + rect.right + 1 - width) / 2;
+	float y = (rect.top + rect.bottom + 1 - height) / 2;
+	x = roundf((x + origin.x) * density) / density - origin.x;
+	y = roundf((y + origin.y) * density) / density - origin.y;
 	shape.MoveTo(BPoint(x + gap, y));
 	shape.LineTo(BPoint(x + width - gap, y));
 	shape.LineTo(BPoint(x + width, y + gap));
@@ -1973,7 +2042,7 @@ PaintGlyph(BView* view, Glyph glyph, BRect rect, rgb_color color,
 
 	BShape shape;
 	if (glyph == B_GLYPH_KEYBOARD && size >= 8) {
-		KeyboardShape(shape, rect);
+		KeyboardShape(view, shape, rect);
 		path = end;
 	}
 	while (path < end) {
@@ -2225,6 +2294,11 @@ public:
 		if (!IsSet() || !box.IsValid())
 			return;
 		int32 size = (int32)roundf(fminf(box.Width(), box.Height())) + 1;
+		// A template is recolored after rasterization. Request the pixels
+		// at the drawing density before applying tint, including after a
+		// display scale change. Keep bitmap inputs at their native size.
+		if (!fVector.empty())
+			size = (int32)roundf(size * Detail::DrawingDensity(view));
 		if (fRendered == NULL || fRenderedSize != size
 			|| fRenderedTint.alpha != tint.alpha || (fTemplate && fRenderedTint != tint)) {
 			_Render(size, tint);
@@ -2981,11 +3055,6 @@ public:
 				FillGradient(this, face, top, bottom, fmaxf(0.0f, radius - 1));
 				PopState();
 			}
-			if (i > 0) {
-				SetHighColor(skin.controlBorder);
-				float x = Detail::IsRightToLeft() ? segment.right + 1 : segment.left - 1;
-				StrokeLine(BPoint(x, plate.top), BPoint(x, plate.bottom));
-			}
 			Segment& item = fSegments[i];
 			if (IsEnabled() && item.enabled && (i == fHover || pressed))
 				Detail::StateWash(this, segment, radius, pressed);
@@ -3021,6 +3090,13 @@ public:
 				DrawCentered(this, item.label.String(),
 					segment.InsetByCopy(4, 0), text, emboss);
 			}
+		}
+		// Paint over both neighboring fills before drawing badges.
+		SetHighColor(skin.controlBorder);
+		for (int32 i = 1; i < (int32)fSegments.size(); i++) {
+			BRect segment = _SegmentRect(i, face);
+			float x = Detail::IsRightToLeft() ? segment.right + 1 : segment.left - 1;
+			Detail::DrawDivider(this, BPoint(x, plate.top), BPoint(x, plate.bottom));
 		}
 		for (size_t i = 0; i < fSegments.size(); i++) {
 			if (fSegments[i].badge.IsEmpty())
@@ -6315,7 +6391,7 @@ TableRow::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 			text = make_color(255, 255, 255);
 		if (!last) {
 			owner->SetHighColor(MixColors(background, text, 0.16f));
-			owner->StrokeLine(BPoint(outline.left + 1, frame.bottom),
+			Detail::DrawDivider(owner, BPoint(outline.left + 1, frame.bottom),
 				BPoint(outline.right - 1, frame.bottom));
 		}
 	} else {
@@ -6331,7 +6407,7 @@ TableRow::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 			? dynamic_cast<TableRow*>(table->ItemAt(index + 1)) : NULL;
 		if (next != NULL && !next->IsHeader()) {
 			owner->SetHighColor(MixColors(background, text, 0.16f));
-			owner->StrokeLine(BPoint(frame.left + size, frame.bottom),
+			Detail::DrawDivider(owner, BPoint(frame.left + size, frame.bottom),
 				BPoint(frame.right - size, frame.bottom));
 		}
 	}
@@ -6776,7 +6852,7 @@ public:
 		SetDrawingMode(B_OP_ALPHA);
 		SetHighColor(255, 255, 255, 10);
 		for (float y = floorf(update.top / 3) * 3; y <= update.bottom; y += 3)
-			StrokeLine(BPoint(update.left, y), BPoint(update.right, y));
+			Detail::DrawDivider(this, BPoint(update.left, y), BPoint(update.right, y));
 		PopState();
 		if (fCards.empty() && !fEmpty.IsEmpty())
 			_DrawEmpty(bounds);
@@ -8882,7 +8958,7 @@ public:
 			DrawGlyph(this, symbol, box, color);
 		}
 		SetHighColor(skin.controlBorder);
-		StrokeLine(BPoint(middle, plate.top), BPoint(middle, plate.bottom));
+		Detail::DrawDivider(this, BPoint(middle, plate.top), BPoint(middle, plate.bottom));
 	}
 
 	virtual void MouseDown(BPoint where)
@@ -17116,15 +17192,25 @@ public:
 		if (Feel() == B_MODAL_SUBSET_WINDOW_FEEL)
 			AddToSubset(owner);
 		Grip* grip = new Grip(this, title);
+		MetalBar* header = new MetalBar("sheet header", B_MOBILE_BOTTOM_BAR);
+		header->GroupLayout()->AddView(grip, 1);
+		header->GroupLayout()->AddView(new MetalButton("close", NULL,
+			new BMessage(B_QUIT_REQUESTED), B_PLAIN_BUTTON, B_GLYPH_CLOSE));
 		BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
-			.AddGroup(B_HORIZONTAL, Metrics::Space())
-				.SetInsets(Metrics::Space(), 0)
-				.Add(grip, 1)
-				.Add(new MetalButton("close", NULL, new BMessage(B_QUIT_REQUESTED),
-					B_PLAIN_BUTTON, B_GLYPH_CLOSE))
-			.End()
+			.Add(header)
 			.Add(new ScrollView("sheet content", content), 1);
 		grip->MakeFocus(true);
+	}
+
+	// Call before Open to align the resting edge with the owner's content.
+	// Keep distinct snap points and leave room for the grip and a row.
+	void SetCollapsedHeight(float height) { fCollapsedHeight = height; }
+
+	float CollapsedHeight() const
+	{
+		float height = fCollapsedHeight > 0 ? fCollapsedHeight : fArea.Height() * 0.4f;
+		float minimum = fmaxf(TargetSize() * 2, fArea.Height() * 0.3f);
+		return roundf(fminf(fArea.Height() * 0.5f, fmaxf(minimum, height)));
 	}
 
 	void Open(bool expanded = false)
@@ -17221,7 +17307,10 @@ private:
 		{
 			BRect bounds = Bounds();
 			FillBarBehind(this, update);
-			float x = floorf(bounds.Width() / 2);
+			// Balance the close target on the right without reducing the
+			// draggable area on the left.
+			float x = floorf(Window()->Bounds().Width() / 2) - Frame().left;
+			bounds.left = 2 * x - bounds.right;
 			float r = Metrics::Space(3);
 			SetHighColor(fTracking || Detail::Focused(this)
 				? CurrentSkin().displayActive : CurrentSkin().controlBorder);
@@ -17229,7 +17318,7 @@ private:
 			BFont font = Metrics::Font(Metrics::Section);
 			SetFont(&font);
 			bounds.top += 10;
-			DrawCentered(this, Label(), bounds, ui_color(B_PANEL_TEXT_COLOR),
+			DrawCentered(this, Label(), bounds, CurrentSkin().controlText,
 				CurrentSkin().controlEmboss);
 		}
 
@@ -17294,10 +17383,11 @@ private:
 			Invalidate();
 			if (fabsf(dy) < Metrics::Space())
 				Invoke();
-			else if (fInitial - dy < fSheet->fArea.Height() * 0.25f)
+			else if (fInitial - dy < fSheet->CollapsedHeight() * 0.625f)
 				fSheet->PostMessage(B_QUIT_REQUESTED);
 			else
-				fSheet->SetExpanded(fInitial - dy > fSheet->fArea.Height() * 0.65f);
+				fSheet->SetExpanded(fInitial - dy
+					> (fSheet->CollapsedHeight() + fSheet->fArea.Height() * 0.9f) / 2);
 		}
 
 	private:
@@ -17306,7 +17396,7 @@ private:
 		float fStart = 0, fInitial = 0, fWheel = 0;
 	};
 
-	float _Height() const { return fArea.Height() * (fExpanded ? 0.90f : 0.40f); }
+	float _Height() const { return fExpanded ? fArea.Height() * 0.9f : CollapsedHeight(); }
 
 	void _Place(float height)
 	{
@@ -17319,6 +17409,7 @@ private:
 
 	BMessenger fOwner;
 	BRect fArea;
+	float fCollapsedHeight = 0;
 	bool fExpanded = false;
 	Detail::Ticker fMotion, fFollow;
 	float fFrom = 0;
