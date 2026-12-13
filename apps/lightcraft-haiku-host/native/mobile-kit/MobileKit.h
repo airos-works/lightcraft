@@ -110,7 +110,8 @@
 //    idiom, modal pages, FormView, gestures, orientation, full screen,
 //    badges, ShareSheet and ImagePicker, accessibility, localized strings
 //    and tints (docs/airos/MOBILE-KIT.md).
-#define B_MOBILE_KIT_VERSION 5
+// 6: shared appearance metrics, choices, ranges, feedback and drawers.
+#define B_MOBILE_KIT_VERSION 6
 
 
 namespace BMobileKit {
@@ -236,6 +237,7 @@ struct AccessibleChoice {
 	accessible_role role = B_ACCESSIBLE_ROLE_BUTTON;
 	uint64 states = 0;
 	uint32 actions = B_ACCESSIBLE_ACTION_PRESS;
+	double minimum = 0;
 	double current = 0;
 	double maximum = 0;
 };
@@ -731,10 +733,14 @@ public:
 };
 
 
+namespace Detail {
+inline BScrollView* MakeScroll(const char* name, BView* content);
+}
+
 inline BScrollView*
 Scroll(const char* name, BView* content)
 {
-	return new BScrollView(name, content, 0, false, true, B_NO_BORDER);
+	return Detail::MakeScroll(name, content);
 }
 
 
@@ -805,8 +811,8 @@ SurfaceSkin(bool dark)
 	skin.displayText = skin.controlText;
 	skin.displaySecondary = dark ? MakeColor(180, 196, 198) : MakeColor(79, 95, 100);
 	skin.displayActive = dark ? MakeColor(133, 215, 212) : MakeColor(18, 103, 113);
-	skin.trackTop = dark ? MakeColor(25, 31, 34) : MakeColor(178, 187, 186);
-	skin.trackBottom = dark ? MakeColor(40, 50, 54) : MakeColor(204, 211, 210);
+	skin.trackTop = dark ? MakeColor(91, 107, 110) : MakeColor(178, 187, 186);
+	skin.trackBottom = dark ? MakeColor(71, 88, 93) : MakeColor(204, 211, 210);
 	skin.trackFill = skin.displayActive;
 	skin.playhead = MakeColor(227, 162, 91);
 	skin.fillTop = MakeColor(48, 126, 132);
@@ -1163,6 +1169,110 @@ ControlHeight()
 {
 	return ceilf(be_plain_font->Size() * 2.6f);
 }
+
+
+// Shared geometry in layout coordinates. The user's plain font already
+// incorporates the display scale. Never scale these values a second time.
+struct Metrics {
+	static float Space(float units = 1)
+	{
+		return roundf(be_plain_font->Size() * units / 2);
+	}
+
+	static float SmallRadius() { return Space(0.75f); }
+	static float MediumRadius() { return ceilf(ControlHeight() * 0.32f); }
+	static float LargeRadius() { return Space(2.5f); }
+	static float PillRadius(BRect face) { return (face.Height() + 1) / 2; }
+	static float GlyphSize() { return floorf(ControlHeight() * 0.72f); }
+	static float Hairline() { return 1; }
+
+	enum TextStyle { Title, Section, Body, Caption };
+
+	static BFont Font(TextStyle style)
+	{
+		BFont font(style == Title || style == Section ? be_bold_font : be_plain_font);
+		float scale = style == Title ? 1.2f : style == Caption ? 0.9f : 1;
+		font.SetSize(ceilf(be_plain_font->Size() * scale));
+		return font;
+	}
+};
+
+
+// Read at the beginning of an interaction, never on each animation frame.
+// Mobile preferences atomically replaces this flattened message.
+inline bool
+ReduceMotion()
+{
+	BPath path;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append("Mobile_settings") != B_OK)
+		return false;
+	BFile file(path.Path(), B_READ_ONLY);
+	BMessage settings;
+	return file.InitCheck() == B_OK && settings.Unflatten(&file) == B_OK
+		&& settings.GetBool("reduce motion", false);
+}
+
+
+struct Motion {
+	enum { Toggle = 150000, Settle = 200000, Transition = 240000 };
+};
+
+
+enum Tone {
+	B_TONE_NEUTRAL,
+	B_TONE_INFO,
+	B_TONE_SUCCESS,
+	B_TONE_WARNING,
+	B_TONE_ERROR
+};
+
+
+inline rgb_color
+ToneColor(Tone tone)
+{
+	switch (tone) {
+		case B_TONE_INFO: return make_color(34, 98, 154);
+		case B_TONE_SUCCESS: return make_color(29, 115, 80);
+		case B_TONE_WARNING: return make_color(151, 84, 9);
+		case B_TONE_ERROR: return make_color(173, 53, 43);
+		default: return make_color(73, 92, 98);
+	}
+}
+
+
+namespace Detail {
+
+inline bool
+Focused(BView* view)
+{
+	return view->IsFocus() && view->Window() != NULL
+		&& (view->Window()->IsActive() || view->Window()->IsOffscreenWindow());
+}
+
+
+inline rgb_color
+Muted(rgb_color ink, bool enabled)
+{
+	if (!enabled)
+		ink.alpha = (uint8)(ink.alpha * 0.45f);
+	return ink;
+}
+
+
+inline void
+StateWash(BView* view, BRect face, float radius, bool pressed)
+{
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+	rgb_color color = CurrentSkin().displayActive;
+	color.alpha = pressed ? 48 : 21;
+	view->SetHighColor(color);
+	view->FillRoundRect(face, radius, radius);
+	view->PopState();
+}
+
+} // namespace Detail
 
 
 // Text cut into the material: a highlight (or shadow) one pixel below it.
@@ -2194,7 +2304,8 @@ private:
 
 // A badge with a count or a word, at the top right of a picture.
 inline void
-DrawBadge(BView* view, const char* text, BPoint topRight)
+DrawBadge(BView* view, const char* text, BPoint topRight,
+	Tone tone = B_TONE_NEUTRAL)
 {
 	if (text == NULL || text[0] == '\0')
 		return;
@@ -2211,7 +2322,7 @@ DrawBadge(BView* view, const char* text, BPoint topRight)
 	view->SetDrawingMode(B_OP_ALPHA);
 	view->SetHighColor(CurrentSkin().selectedText);
 	view->FillRoundRect(badge, height / 2, height / 2);
-	view->SetHighColor(Detail::MakeColor(73, 92, 98));
+	view->SetHighColor(ToneColor(tone));
 	view->FillRoundRect(badge.InsetByCopy(1, 1), height / 2 - 1, height / 2 - 1);
 	view->SetFont(&font);
 	DrawCentered(view, text, badge, Detail::MakeColor(255, 255, 255),
@@ -2278,6 +2389,167 @@ IsMobileView(const BWindow* window)
 		const_cast<BWindow*>(window), false);
 	return filter != NULL && filter->fMobile;
 }
+
+
+namespace Detail {
+
+// Retain BScrollView's bars for BListView, BTextView and accessibility.
+// Only the mobile presentation paints its own transient indicators.
+class AdaptiveScroll : public BScrollView {
+public:
+	AdaptiveScroll(const char* name, BView* content, bool horizontal)
+		:
+		BScrollView(name, content, 0, horizontal, true, B_NO_BORDER)
+	{
+		SetFlags(Flags() | B_DRAW_ON_CHILDREN);
+	}
+
+	virtual void AttachedToWindow()
+	{
+		BScrollView::AttachedToWindow();
+		Window()->AddCommonFilter(fFilter = new Watch(this));
+		_Update();
+	}
+
+	virtual void DetachedFromWindow()
+	{
+		fTimer.Stop();
+		if (Window()->RemoveCommonFilter(fFilter))
+			delete fFilter;
+		fFilter = NULL;
+		BScrollView::DetachedFromWindow();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		if (message->what == 'mVco') {
+			_Update();
+			return;
+		}
+		if (message->what == 'mVci') {
+			if (system_time() - fLast > 800000)
+				fTimer.Stop();
+			Invalidate();
+			return;
+		}
+		BScrollView::MessageReceived(message);
+	}
+
+	virtual void DrawAfterChildren(BRect update)
+	{
+		BScrollView::DrawAfterChildren(update);
+		if (!fMobile || !fTimer.IsRunning())
+			return;
+		PushState();
+		SetDrawingMode(B_OP_ALPHA);
+		rgb_color color = ui_color(B_PANEL_TEXT_COLOR);
+		color.alpha = (uint8)(140 * fmaxf(0, fminf(1,
+			(800000 - (system_time() - fLast)) / 200000.0f)));
+		SetHighColor(color);
+		for (int i = 0; i < 2; i++) {
+			BScrollBar* bar = ScrollBar(i ? B_HORIZONTAL : B_VERTICAL);
+			if (bar == NULL)
+				continue;
+			float low, high;
+			bar->GetRange(&low, &high);
+			if (high <= low)
+				continue;
+			BRect r = Bounds().InsetByCopy(3, 3);
+			float track = i ? r.Width() : r.Height();
+			float length = fminf(track, fmaxf(TargetSize() / 2,
+				track * track / (track + high - low)));
+			float offset = roundf((track - length) * (bar->Value() - low) / (high - low));
+			if (i) {
+				r.left += offset;
+				r.right = r.left + length;
+				r.top = r.bottom - 3;
+			} else {
+				r.top += offset;
+				r.bottom = r.top + length;
+				r.left = r.right - 3;
+			}
+			FillRoundRect(r, 2, 2);
+		}
+		PopState();
+	}
+
+protected:
+	virtual void DoLayout()
+	{
+		if (!fMobile || Target() == NULL) {
+			BScrollView::DoLayout();
+			return;
+		}
+		Target()->MoveTo(0, 0);
+		Target()->ResizeTo(Bounds().Width(), Bounds().Height());
+	}
+
+private:
+	class Watch : public BMessageFilter {
+	public:
+		explicit Watch(AdaptiveScroll* view)
+			:
+			BMessageFilter(B_ANY_DELIVERY, B_ANY_SOURCE),
+			fView(view)
+		{
+		}
+
+		virtual filter_result Filter(BMessage* event, BHandler** target)
+		{
+			if (event->what == B_MOBILE_VIEW_CHANGED)
+				fView->Window()->PostMessage('mVco', fView);
+			if (fView->fMobile && (event->what == B_MOUSE_WHEEL_CHANGED
+					|| event->what == B_KEY_DOWN)) {
+				for (BView* v = dynamic_cast<BView*>(*target); v != NULL; v = v->Parent()) {
+					if (v == fView) {
+						fView->fLast = system_time();
+						if (!fView->fTimer.IsRunning())
+							fView->fTimer.Start(fView, 'mVci', 33333);
+						break;
+					}
+				}
+			}
+			return B_DISPATCH_MESSAGE;
+		}
+
+	private:
+		AdaptiveScroll* fView;
+	};
+
+	void _Update()
+	{
+		bool mobile = IsMobileView(Window());
+		if (fMobile == mobile)
+			return;
+		fMobile = mobile;
+		for (int i = 0; i < 2; i++) {
+			BScrollBar* bar = ScrollBar(i ? B_HORIZONTAL : B_VERTICAL);
+			if (bar != NULL) {
+				if (mobile)
+					bar->Hide();
+				else
+					bar->Show();
+			}
+		}
+		InvalidateLayout();
+		DoLayout();
+		Invalidate();
+	}
+
+	Watch* fFilter = NULL;
+	bool fMobile = false;
+	bigtime_t fLast = 0;
+	Ticker fTimer;
+};
+
+
+inline BScrollView*
+MakeScroll(const char* name, BView* content)
+{
+	return new AdaptiveScroll(name, content, false);
+}
+
+} // namespace Detail
 
 
 // #pragma mark - MetalBar
@@ -2457,6 +2729,82 @@ VisibleRect(BRect bounds, float height = ControlHeight())
 }
 
 
+namespace Detail {
+
+// Controls that paint their own contents can still share pointer feedback.
+// Listen before dispatch so drags, wheel tracking and auto-repeat keep their
+// usual event paths. The wash is limited to the interactive part.
+class InteractiveControl : public BControl {
+public:
+	InteractiveControl(const char* name, const char* label, BMessage* message, uint32 flags)
+		:
+		BControl(name, label, message, flags | B_DRAW_ON_CHILDREN)
+	{
+		AddFilter(new Watch(this));
+	}
+
+	virtual void DrawAfterChildren(BRect update)
+	{
+		BControl::DrawAfterChildren(update);
+		if (IsEnabled() && fHot.IsValid() && fHot.Intersects(update))
+			StateWash(this, fHot, fminf(Metrics::MediumRadius(), fHot.Height() / 2), fDown);
+	}
+
+protected:
+	virtual BRect FeedbackBounds(BPoint) { return VisibleRect(Bounds()); }
+
+private:
+	class Watch : public BMessageFilter {
+	public:
+		explicit Watch(InteractiveControl* control)
+			:
+			BMessageFilter(B_ANY_DELIVERY, B_ANY_SOURCE),
+			fControl(control)
+		{
+		}
+
+		virtual filter_result Filter(BMessage* message, BHandler**)
+		{
+			switch (message->what) {
+				case B_MOUSE_DOWN:
+				case B_MOUSE_UP:
+				case B_MOUSE_MOVED:
+					fControl->_TrackPointer(message);
+					break;
+			}
+			return B_DISPATCH_MESSAGE;
+		}
+
+	private:
+		InteractiveControl* fControl;
+	};
+
+	void _TrackPointer(BMessage* event)
+	{
+		BPoint point = event->GetPoint("be:view_where", BPoint(-1, -1));
+		bool down = event->what == B_MOUSE_DOWN || (fDown && event->what == B_MOUSE_MOVED);
+		BRect hot;
+		if (event->what != B_MOUSE_UP && IsEnabled() && Bounds().Contains(point))
+			hot = FeedbackBounds(point);
+		if (hot != fHot || down != fDown) {
+			if (fHot.IsValid())
+				Invalidate(fHot);
+			fHot = hot;
+			fDown = down;
+			if (hot.IsValid())
+				Invalidate(hot);
+		}
+	}
+
+	InteractiveControl(const InteractiveControl&);
+	BRect fHot;
+	bool fDown = false;
+};
+
+
+} // namespace Detail
+
+
 // #pragma mark - SegmentedControl
 
 // A row of joined buttons. As a selector (the default) one segment is
@@ -2552,9 +2900,10 @@ public:
 	}
 
 	// A badge on the segment (version 5).
-	void SetSegmentBadge(int32 index, const char* badge)
+	void SetSegmentBadge(int32 index, const char* badge, Tone tone = B_TONE_NEUTRAL)
 	{
 		if (_Valid(index)) {
+			fSegments[index].badgeTone = tone;
 			fSegments[index].badge = badge;
 			Invalidate();
 		}
@@ -2609,8 +2958,8 @@ public:
 		if (fSegments.empty())
 			return;
 		BRect plate = VisibleRect(Bounds());
-		float radius = ceilf(plate.Height() * 0.32f);
-		if (IsEnabled() && IsFocus() && Window() != NULL && Window()->IsActive())
+		float radius = fminf(plate.Height() / 2, Metrics::MediumRadius());
+		if (IsEnabled() && Detail::Focused(this))
 			Detail::DrawFocus(this, plate, radius, 1);
 		BRect face = DrawPlate(this, plate, radius, skin.controlTop,
 			skin.controlBottom);
@@ -2638,6 +2987,8 @@ public:
 				StrokeLine(BPoint(x, plate.top), BPoint(x, plate.bottom));
 			}
 			Segment& item = fSegments[i];
+			if (IsEnabled() && item.enabled && (i == fHover || pressed))
+				Detail::StateWash(this, segment, radius, pressed);
 			rgb_color text = selected ? Detail::ActiveText() : skin.controlText;
 			rgb_color emboss = selected ? skin.selectedEmboss
 				: skin.controlEmboss;
@@ -2677,7 +3028,7 @@ public:
 			BRect segment = _SegmentRect(i, plate);
 			DrawBadge(this, fSegments[i].badge.String(),
 				BPoint(Detail::LayoutX(segment, segment.right
-					- be_plain_font->Size() * 0.6f), plate.top));
+					- be_plain_font->Size() * 0.6f), plate.top), fSegments[i].badgeTone);
 		}
 	}
 
@@ -2697,8 +3048,14 @@ public:
 
 	virtual void MouseMoved(BPoint where, uint32 transit, const BMessage* drag)
 	{
-		if (fPressed < 0)
+		if (fPressed < 0) {
+			int32 hover = transit != B_EXITED_VIEW ? SegmentAt(where) : -1;
+			if (hover != fHover) {
+				fHover = hover;
+				Invalidate();
+			}
 			return;
+		}
 		bool inside = SegmentAt(where) == fPressed;
 		if (inside != fInside) {
 			fInside = inside;
@@ -2757,7 +3114,7 @@ public:
 	// Selects (a selector) and sends the segment's message, as a tap does.
 	void Choose(int32 index)
 	{
-		if (!_Valid(index) || !fSegments[index].enabled)
+		if (!IsEnabled() || !_Valid(index) || !fSegments[index].enabled)
 			return;
 		if (!fMomentary)
 			SetValue(index);
@@ -2805,8 +3162,10 @@ private:
 		bool enabled;
 		Icon icon;
 		BString badge;
+		Tone badgeTone = B_TONE_NEUTRAL;
 	};
 
+	int32 fHover = -1;
 	bool fGlyphLabels = false;
 
 	bool _Valid(int32 index) const
@@ -2936,8 +3295,9 @@ public:
 
 	// A badge with a count or a word at the top right (version 5);
 	// NULL or "" removes it.
-	void SetBadge(const char* badge)
+	void SetBadge(const char* badge, Tone tone = B_TONE_NEUTRAL)
 	{
+		fBadgeTone = tone;
 		fBadge = badge;
 		Invalidate();
 	}
@@ -3009,7 +3369,7 @@ public:
 		const Skin& skin = CurrentSkin();
 		FillBarBehind(this, update);
 		BRect plate = VisibleRect(Bounds());
-		bool down = (fPressed && fInside) || fHighlighted;
+		bool down = IsEnabled() && ((fPressed && fInside) || fHighlighted);
 		rgb_color top = down ? skin.pressedTop : skin.controlTop;
 		rgb_color bottom = down ? skin.pressedBottom : skin.controlBottom;
 		if (fProminent) {
@@ -3021,12 +3381,17 @@ public:
 				bottom = MixColors(bottom, make_color(0, 0, 0), 0.2f);
 			}
 		}
+		float radius = fShape == B_ROUNDED_BUTTON
+			? fminf(plate.Height() / 2, Metrics::MediumRadius())
+			: Metrics::PillRadius(plate);
+		if (IsEnabled() && Detail::Focused(this))
+			Detail::DrawFocus(this, plate, radius, 2);
 		BRect content = plate;
 		rgb_color text = fProminent ? Detail::ActiveText() : skin.controlText;
 		if (!IsEnabled())
 			text.alpha = 90;
 		if (fShape == B_PLAIN_BUTTON || fShape == B_BACK_BUTTON) {
-			if (down || fProminent)
+			if (down || fProminent || (IsEnabled() && Detail::Focused(this)))
 				DrawPlate(this, plate, plate.Height() / 2, top, bottom);
 			if (fShape == B_BACK_BUTTON) {
 				float side = floorf(plate.Height() * 0.62f);
@@ -3038,12 +3403,11 @@ public:
 				content = Detail::LayoutRect(plate, content);
 			}
 		} else {
-			float radius = fShape == B_PILL_BUTTON ? plate.Height() / 2
-				: ceilf(plate.Height() * 0.32f);
 			DrawPlate(this, plate, radius, top, bottom);
 		}
-		BFont font(be_bold_font);
-		font.SetSize(be_plain_font->Size());
+		if (IsEnabled() && fHover && !down)
+			Detail::StateWash(this, plate, radius, false);
+		BFont font = Metrics::Font(Metrics::Section);
 		SetFont(&font);
 		float glyph = floorf(plate.Height()
 			* (fShape == B_PLAIN_BUTTON ? 0.86f : 0.72f));
@@ -3085,12 +3449,7 @@ public:
 				fProminent ? skin.selectedEmboss : skin.controlEmboss);
 		if (!fBadge.IsEmpty()) {
 			DrawBadge(this, fBadge.String(), BPoint(plate.right
-				- be_plain_font->Size() * 0.6f, plate.top));
-		}
-		if (IsFocus() && Window() != NULL && Window()->IsActive()) {
-			SetHighColor(fProminent ? text : skin.displayActive);
-			StrokeLine(BPoint(plate.left + 4, plate.bottom - 3),
-				BPoint(plate.right - 4, plate.bottom - 3));
+				- be_plain_font->Size() * 0.6f, plate.top), fBadgeTone);
 		}
 	}
 
@@ -3118,8 +3477,14 @@ public:
 
 	virtual void MouseMoved(BPoint where, uint32 transit, const BMessage* drag)
 	{
-		if (!fPressed)
+		if (!fPressed) {
+			bool hover = transit != B_EXITED_VIEW && Bounds().Contains(where);
+			if (hover != fHover) {
+				fHover = hover;
+				Invalidate();
+			}
 			return;
+		}
 		bool inside = Bounds().Contains(where);
 		if (inside != fInside) {
 			fInside = inside;
@@ -3133,12 +3498,15 @@ public:
 			return;
 		fPressed = false;
 		Invalidate();
-		if (Bounds().Contains(where))
+		fHover = false;
+		if (IsEnabled() && Bounds().Contains(where))
 			Invoke();
 	}
 
 	virtual void KeyDown(const char* bytes, int32 numBytes)
 	{
+		if (!IsEnabled())
+			return;
 		if (numBytes == 1 && (bytes[0] == B_SPACE || bytes[0] == B_ENTER))
 			Invoke();
 		else
@@ -3148,12 +3516,14 @@ public:
 private:
 	ButtonShape fShape;
 	Glyph fGlyph;
+	bool fHover = false;
 	bool fPressed;
 	bool fInside;
 	bool fHighlighted = false;
 	BString fGlyphText;
 	Icon fIcon;
 	BString fBadge;
+	Tone fBadgeTone = B_TONE_NEUTRAL;
 	bool fProminent = false;
 };
 
@@ -3683,7 +4053,7 @@ DrawThumb(BView* view, BRect circle)
 // The groove, its filled part and the thumb of the kit's sliders.
 inline void
 DrawLevel(BView* view, BRect track, float fraction, bool enabled,
-	bool focused)
+	bool focused, float start = -1, bool focusStart = false)
 {
 	const Skin& skin = CurrentSkin();
 	float middle = floorf((track.top + track.bottom) / 2);
@@ -3693,36 +4063,40 @@ DrawLevel(BView* view, BRect track, float fraction, bool enabled,
 	float x = roundf(track.left + fraction * track.Width());
 	BRect face = DrawPlate(view, groove, radius, skin.trackTop,
 		skin.trackBottom);
-	if (x > face.left) {
+	float first = start < 0 ? face.left : roundf(track.left + start * track.Width());
+	if (x != first) {
 		view->PushState();
-		BRegion clip(BRect(face.left, face.top, x, face.bottom));
+		BRegion clip(BRect(fminf(first, x), face.top, fmaxf(first, x), face.bottom));
 		view->ConstrainClippingRegion(&clip);
 		rgb_color top = skin.fillTop, bottom = skin.fillBottom;
 		TintColors(top, bottom);
 		FillGradient(view, face, top, bottom, face.Height() / 2);
 		view->PopState();
 	}
-	float knob = floorf(ControlHeight() * 0.36f);
-	BRect circle(x - knob, middle - knob, x + knob, middle + knob);
-	if (focused && enabled) {
-		view->SetHighColor(skin.displayActive);
-		view->FillEllipse(circle.InsetByCopy(-2, -2));
-	}
-	if (enabled) {
-		DrawThumb(view, circle);
-		return;
-	}
 
-	// Fade the artwork only. The track can sit on a gradient or a form.
 	view->PushState();
-	view->SetDrawingMode(B_OP_ALPHA);
 	rgb_color panel = ui_color(B_PANEL_BACKGROUND_COLOR);
 	panel.alpha = 120;
-	view->SetHighColor(panel);
-	view->FillRoundRect(groove, radius, radius);
-	DrawThumb(view, circle);
-	view->SetHighColor(panel);
-	view->FillEllipse(circle);
+	if (!enabled) {
+		view->SetDrawingMode(B_OP_ALPHA);
+		view->SetHighColor(panel);
+		view->FillRoundRect(groove, radius, radius);
+	}
+	float knob = floorf(ControlHeight() * 0.36f);
+	// Draw the active handle last so it remains visible at equality.
+	for (int i = start < 0 ? 1 : 0; i <= 1; i++) {
+		float center = ((i == 1) == focusStart) ? first : x;
+		BRect circle(center - knob, middle - knob, center + knob, middle + knob);
+		if (i == 1 && focused && enabled) {
+			view->SetHighColor(skin.displayActive);
+			view->FillEllipse(circle.InsetByCopy(-2, -2));
+		}
+		DrawThumb(view, circle);
+		if (!enabled) {
+			view->SetHighColor(panel);
+			view->FillEllipse(circle);
+		}
+	}
 	view->PopState();
 }
 
@@ -3732,11 +4106,11 @@ DrawLevel(BView* view, BRect track, float fraction, bool enabled,
 // A level slider for volume. Value() runs from 0 to 1000.
 // The modification message is sent while the knob moves, the control's own
 // message when it is let go.
-class MetalSlider : public BControl {
+class MetalSlider : public Detail::InteractiveControl {
 public:
 	MetalSlider(const char* name, BMessage* message, bool speakers = true)
 		:
-		BControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
 			| B_FULL_UPDATE_ON_RESIZE),
 		fModification(NULL),
 		fSpeakers(speakers),
@@ -3804,7 +4178,7 @@ public:
 			DrawGlyph(this, B_GLYPH_SPEAKER_LOUD, high, skin.controlText);
 		}
 		Detail::DrawLevel(this, track, Value() / 1000.0f, IsEnabled(),
-			IsFocus() && Window() != NULL && Window()->IsActive());
+			fTracking || Detail::Focused(this));
 	}
 
 	virtual void MouseDown(BPoint where)
@@ -3812,6 +4186,7 @@ public:
 		if (!IsEnabled())
 			return;
 		fTracking = true;
+		Invalidate();
 		SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS
 			| B_NO_POINTER_HISTORY);
 		_Track(where);
@@ -3876,6 +4251,8 @@ public:
 
 	virtual void KeyDown(const char* bytes, int32 numBytes)
 	{
+		if (!IsEnabled())
+			return;
 		if (numBytes == 1 && (bytes[0] == B_LEFT_ARROW
 				|| bytes[0] == B_RIGHT_ARROW)) {
 			int32 step = bytes[0] == B_LEFT_ARROW ? -50 : 50;
@@ -4920,6 +5297,21 @@ public:
 		action.color = color;
 		fSwipeActions.push_back(action);
 	}
+	// Full trailing swipes are opt-in. SetDeleteMessage() must point
+	// at a reversible operation, not a permanent delete.
+	void SetSwipeToDismiss(bool enabled) { fDismiss = enabled; }
+	bool SwipeToDismiss() const { return fDismiss; }
+
+	void AddArchiveAction(const char* label, BMessage* message)
+	{
+		AddSwipeAction(label, message, ToneColor(B_TONE_INFO));
+	}
+
+	void AddFavouriteAction(const char* label, BMessage* message)
+	{
+		AddSwipeAction(label, message, ToneColor(B_TONE_WARNING));
+	}
+
 	int32 CountSwipeActions() const { return (int32)fSwipeActions.size(); }
 
 	// In editing mode a green plus in place of the red minus (version 5): a
@@ -4966,7 +5358,11 @@ public:
 
 	// A grey count before the accessory (version 5), as Mail shows unread
 	// messages.
-	void SetBadge(const char* badge) { fBadge = badge; }
+	void SetBadge(const char* badge, Tone tone = B_TONE_NEUTRAL)
+	{
+		fBadgeTone = tone;
+		fBadge = badge;
+	}
 	const char* Badge() const { return fBadge.String(); }
 
 	// Titles and details wrap onto more lines instead of being cut
@@ -5060,10 +5456,12 @@ private:
 	// version 5
 	RowStyle fStyle = B_ROW_SUBTITLE;
 	BString fBadge;
+	Tone fBadgeTone = B_TONE_NEUTRAL;
 	bool fWraps = false;
 	bool fFooter = false;
 	bool fChecked = false;
 	BString fDeleteLabel;
+	bool fDismiss = false;
 	std::vector<SwipeAction> fSwipeActions;
 	BMessage* fInsertMessage = NULL;
 	BMessage* fDetailMessage = NULL;
@@ -5118,6 +5516,8 @@ public:
 		while (BListItem* item = RemoveItem((int32)0))
 			delete item;
 		fConfirm = fDown = -1;
+		fTouchMode = kTouchNone;
+		fSwipeItem = NULL;
 	}
 
 	TableRow* RowAt(int32 index) const
@@ -5146,6 +5546,7 @@ public:
 	void SetEmptyText(const char* text) { fEmpty = text; Invalidate(); }
 
 	int32 ConfirmingRow() const { return fConfirm; }
+	void ClearSwipe() { _SetConfirm(-1); }
 
 	// Sections as rounded cards on a striped ground (version 5), as
 	// Settings shows them.
@@ -5656,7 +6057,10 @@ private:
 		if (phase == BMobileKit::Detail::kWheelPhaseBegan) {
 			BPoint where;
 			uint32 buttons;
-			GetMouse(&where, &buttons, false);
+			if (message->FindPoint("mobile:origin", &where) == B_OK)
+				ConvertFromScreen(&where);
+			else
+				GetMouse(&where, &buttons, false);
 			fTouchStart = where;
 			fTouchMoved = BPoint(0, 0);
 			fTouchMode = kTouchNone;
@@ -5676,6 +6080,7 @@ private:
 					|| row->CountSwipeActions() > 0)) {
 				fTouchMode = kTouchSwipe;
 				fSwipeRow = index;
+				fSwipeItem = row;
 			}
 		}
 		switch (fTouchMode) {
@@ -5700,8 +6105,16 @@ private:
 			case kTouchSwipe:
 				fTouchMoved.x += Detail::IsRightToLeft() ? pixelsX : -pixelsX;
 				if (ended) {
-					// a swipe either way reveals; the other way hides
-					if (fabsf(fTouchMoved.x) > TargetSize() * 0.8f) {
+					TableRow* row = RowAt(fSwipeRow);
+					if (row == NULL || row != fSwipeItem || fEditing) {
+						fTouchMode = kTouchNone;
+						return true;
+					}
+					if (row->SwipeToDismiss() && row->DeleteMessage() != NULL
+						&& fTouchMoved.x < -Bounds().Width() * 0.55f) {
+						_SetConfirm(-1);
+						_Send(row->DeleteMessage(), fSwipeRow);
+					} else if (fabsf(fTouchMoved.x) > TargetSize() * 0.8f) {
 						_SetConfirm(fConfirm == fSwipeRow && fTouchMoved.x > 0
 							? -1 : fSwipeRow);
 					}
@@ -5760,6 +6173,7 @@ private:
 	BPoint fTouchStart;
 	BPoint fTouchMoved;
 	int32 fSwipeRow = -1;
+	TableRow* fSwipeItem = NULL;
 };
 
 
@@ -6006,8 +6420,8 @@ TableRow::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 	if (confirming) {
 		BRect button = table->DeleteButtonRect(rowFrame);
 		if (fDeleteMessage != NULL) {
-			DrawPlate(owner, button, ceilf(button.Height() / 6),
-				make_color(236, 84, 78), make_color(190, 24, 20));
+			DrawPlate(owner, button, Metrics::MediumRadius(),
+				ToneColor(B_TONE_ERROR), make_color(149, 39, 32));
 			BFont bold(be_bold_font);
 			owner->SetFont(&bold);
 			DrawCentered(owner, DeleteLabel(), button,
@@ -6018,8 +6432,8 @@ TableRow::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 		for (int32 i = 0; i < (int32)fSwipeActions.size(); i++) {
 			BRect action = table->SwipeActionRect(rowFrame, this, i);
 			rgb_color color = fSwipeActions[i].color;
-			DrawPlate(owner, action, ceilf(action.Height() / 6),
-				MixColors(color, make_color(255, 255, 255), 0.25f), color);
+			DrawPlate(owner, action, Metrics::MediumRadius(),
+				MixColors(color, make_color(255, 255, 255), 0.08f), color);
 			BFont bold(be_bold_font);
 			owner->SetFont(&bold);
 			DrawCentered(owner, fSwipeActions[i].label.String(), action,
@@ -6092,7 +6506,7 @@ TableRow::DrawItem(BView* owner, BRect frame, bool /*complete*/)
 				+ height);
 		owner->SetDrawingMode(B_OP_ALPHA);
 		owner->SetHighColor(selected ? make_color(255, 255, 255)
-			: BMobileKit::Detail::MakeColor(87, 107, 113));
+			: ToneColor(fBadgeTone));
 		owner->FillRoundRect(layout(pill), height / 2, height / 2);
 		owner->SetFont(&bold);
 		DrawCentered(owner, fBadge.String(), layout(pill), selected ? skin.fillBottom
@@ -7821,7 +8235,7 @@ ShowToast(BWindow* owner, const char* text, Glyph glyph = B_GLYPH_CHECK)
 // drag the knob across, and the message goes with "be:value" (0 or 1) when
 // it changes. SetValue() changes it without sending the message. Works in a
 // bar, a form row or anywhere else.
-class Switch : public BControl {
+class Switch : public Detail::InteractiveControl {
 public:
 	virtual void AttachedToWindow()
 	{
@@ -7831,7 +8245,7 @@ public:
 
 	Switch(const char* name, BMessage* message, bool on = false)
 		:
-		BControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
 			| B_FULL_UPDATE_ON_RESIZE),
 		fPosition(on ? 1 : 0),
 		fTracking(false),
@@ -7887,7 +8301,7 @@ public:
 		rgb_color top = CurrentSkin().selectedTop;
 		rgb_color bottom = CurrentSkin().selectedBottom;
 		Detail::TintColors(top, bottom);
-		if (IsEnabled() && IsFocus() && Window() != NULL && Window()->IsActive())
+		if (IsEnabled() && Detail::Focused(this))
 			Detail::DrawFocus(this, track, (track.Height() + 1) / 2, 2);
 		Detail::DrawSwitch(this, track, fPosition, IsEnabled(),
 			fCustomLabels ? fOnLabel.String() : Detail::KitString("ON"),
@@ -7923,12 +8337,18 @@ public:
 		if (!fTracking)
 			return;
 		fTracking = false;
+		if (!IsEnabled() || (!fDragged && !Bounds().Contains(where))) {
+			_Animate(IsOn() ? 1 : 0);
+			return;
+		}
 		bool on = fDragged ? fPosition >= 0.5f : !IsOn();
 		_Settle(on);
 	}
 
 	virtual void KeyDown(const char* bytes, int32 numBytes)
 	{
+		if (!IsEnabled())
+			return;
 		if (numBytes == 1 && (bytes[0] == B_SPACE || bytes[0] == B_ENTER)) {
 			_Settle(!IsOn());
 			return;
@@ -7967,7 +8387,7 @@ public:
 		}
 		if (message->what == 'mVsw') {
 			bigtime_t now = system_time();
-			float t = (now - fAnimationStart) / 150000.0f;
+			float t = (now - fAnimationStart) / (float)Motion::Toggle;
 			fPosition = fAnimationFrom + (fAnimationTo - fAnimationFrom)
 				* Detail::EaseOut(t);
 			if (t >= 1) {
@@ -8025,8 +8445,10 @@ private:
 
 	void _Animate(float to)
 	{
-		if (Window() == NULL) {
+		if (Window() == NULL || ReduceMotion()) {
+			fTicker.Stop();
 			fPosition = to;
+			Invalidate();
 			return;
 		}
 		fAnimationFrom = fPosition;
@@ -8046,6 +8468,11 @@ private:
 	Detail::Ticker fTicker;
 	BString fOnLabel, fOffLabel;
 	bool fCustomLabels = false;
+
+	virtual BRect FeedbackBounds(BPoint point)
+	{
+		return _Track();
+	}
 };
 
 
@@ -8055,7 +8482,7 @@ private:
 // scrolling) or the mouse, the modification message goes while it moves and
 // the control's message when it is let go, both with "be:value". Optional
 // glyphs or words at the ends, and a step to round to.
-class TouchSlider : public BControl {
+class TouchSlider : public Detail::InteractiveControl {
 public:
 	virtual void DetachedFromWindow()
 	{
@@ -8072,7 +8499,7 @@ public:
 	TouchSlider(const char* name, BMessage* message, int32 minimum = 0,
 		int32 maximum = 100, int32 value = 0)
 		:
-		BControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
 			| B_FULL_UPDATE_ON_RESIZE),
 		fMinimum(minimum),
 		fMaximum(std::max(minimum + 1, maximum)),
@@ -8167,7 +8594,7 @@ public:
 			bounds.right - 2, bounds.bottom), fMaxGlyph, fMaxLabel, text,
 			middle);
 		Detail::DrawLevel(this, _Track(), _Fraction(Value()), IsEnabled(),
-			IsFocus() && Window() != NULL && Window()->IsActive());
+			fTracking || Detail::Focused(this));
 	}
 
 	virtual void MouseDown(BPoint where)
@@ -8175,6 +8602,7 @@ public:
 		if (!IsEnabled())
 			return;
 		fTracking = true;
+		Invalidate();
 		SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS
 			| B_NO_POINTER_HISTORY);
 		_TrackTo(where);
@@ -8192,6 +8620,7 @@ public:
 			return;
 		_TrackTo(where);
 		fTracking = false;
+		Invalidate();
 		_Invoke();
 	}
 
@@ -8237,6 +8666,8 @@ public:
 
 	virtual void KeyDown(const char* bytes, int32 numBytes)
 	{
+		if (!IsEnabled())
+			return;
 		if (numBytes == 1) {
 			int32 value = Value();
 			switch (bytes[0]) {
@@ -8353,7 +8784,7 @@ private:
 // A − and + pair (UIStepper): a tap steps the value, a press held repeats,
 // faster the longer it is held. The ends are disabled at the limits unless
 // the value wraps. The message goes with "be:value".
-class Stepper : public BControl {
+class Stepper : public Detail::InteractiveControl {
 public:
 	virtual void AttachedToWindow()
 	{
@@ -8364,7 +8795,7 @@ public:
 	Stepper(const char* name, BMessage* message, int32 minimum = 0,
 		int32 maximum = 100, int32 value = 0, int32 step = 1)
 		:
-		BControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
 			| B_FULL_UPDATE_ON_RESIZE),
 		fMinimum(minimum),
 		fMaximum(std::max(minimum, maximum)),
@@ -8421,8 +8852,8 @@ public:
 		const Skin& skin = CurrentSkin();
 		FillBarBehind(this, update);
 		BRect plate = VisibleRect(Bounds());
-		float radius = ceilf(plate.Height() * 0.32f);
-		if (IsEnabled() && IsFocus() && Window() != NULL && Window()->IsActive())
+		float radius = fminf(plate.Height() / 2, Metrics::MediumRadius());
+		if (IsEnabled() && Detail::Focused(this))
 			Detail::DrawFocus(this, plate, radius, 1);
 		BRect face = DrawPlate(this, plate, radius, skin.controlTop,
 			skin.controlBottom);
@@ -8505,6 +8936,8 @@ public:
 
 	virtual void KeyDown(const char* bytes, int32 numBytes)
 	{
+		if (!IsEnabled())
+			return;
 		if (numBytes == 1 && (bytes[0] == B_UP_ARROW
 				|| bytes[0] == B_RIGHT_ARROW || bytes[0] == '+')) {
 			_Step(1);
@@ -8560,6 +8993,17 @@ private:
 	int32 fRepeats = 0;
 	bigtime_t fNextRepeat = 0;
 	Detail::Ticker fTicker;
+
+	virtual BRect FeedbackBounds(BPoint point)
+	{
+		BRect area = VisibleRect(Bounds());
+		float mid = floorf((area.left + area.right) / 2);
+		if (point.x < mid)
+			area.right = mid;
+		else
+			area.left = mid;
+		return area;
+	}
 };
 
 
@@ -9014,7 +9458,7 @@ ShowHUD(BWindow* owner, const char* text)
 // The row of dots under paged content (UIPageControl). The lit dot is the
 // page on show (Value()); a tap to the left or the right of it steps one
 // page and sends the message with "be:value".
-class PageControl : public BControl {
+class PageControl : public Detail::InteractiveControl {
 public:
 	virtual void DetachedFromWindow()
 	{
@@ -9030,7 +9474,7 @@ public:
 
 	PageControl(const char* name, BMessage* message, int32 pages = 1)
 		:
-		BControl(name, NULL, message, B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE),
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE | B_FULL_UPDATE_ON_RESIZE),
 		fPages(std::max((int32)0, pages)),
 		fHidesForSinglePage(false),
 		fOnDark(false)
@@ -9081,7 +9525,8 @@ public:
 		float left = (bounds.left + bounds.right) / 2 - pitch * (fPages - 1) / 2;
 		float y = (bounds.top + bounds.bottom) / 2;
 		rgb_color lit, dim;
-		if (fOnDark) {
+		if (fOnDark || (Parent() != NULL && Parent()->ViewColor() != B_TRANSPARENT_COLOR
+			&& Parent()->ViewColor().IsDark())) {
 			lit = Detail::MakeColor(255, 255, 255);
 			dim = Detail::MakeColor(255, 255, 255, 90);
 		} else {
@@ -9093,10 +9538,28 @@ public:
 		PushState();
 		SetDrawingMode(B_OP_ALPHA);
 		for (int32 i = 0; i < fPages; i++) {
-			SetHighColor(i == Value() ? lit : dim);
+			if (i == Value() && IsEnabled() && Detail::Focused(this)) {
+				SetHighColor(CurrentSkin().displayActive);
+				StrokeEllipse(BPoint(left + i * pitch, y), radius + 3, radius + 3);
+			}
+			SetHighColor(Detail::Muted(i == Value() ? lit : dim, IsEnabled()));
 			FillEllipse(BPoint(left + i * pitch, y), radius, radius);
 		}
 		PopState();
+	}
+
+	virtual void KeyDown(const char* bytes, int32 length)
+	{
+		if (IsEnabled() && length == 1 && fPages > 1
+			&& (bytes[0] == B_LEFT_ARROW || bytes[0] == B_RIGHT_ARROW)) {
+			int32 next = Value() + (bytes[0] == B_LEFT_ARROW ? -1 : 1);
+			if (next >= 0 && next < fPages) {
+				SetValue(next);
+				Invoke();
+			}
+			return;
+		}
+		BControl::KeyDown(bytes, length);
 	}
 
 	virtual void MouseUp(BPoint where)
@@ -9278,7 +9741,7 @@ public:
 				return;
 		}
 		if (message->what == 'mVpg') {
-			float t = (system_time() - fAnimationStart) / 280000.0f;
+			float t = (system_time() - fAnimationStart) / (float)Motion::Transition;
 			fOffset = fAnimationFrom + (fAnimationTo - fAnimationFrom)
 				* Detail::EaseOut(t);
 			if (t >= 1) {
@@ -9338,7 +9801,7 @@ private:
 		bool changed = page != fPage;
 		fPage = page;
 		float target = page * _Width();
-		if (!animated || Window() == NULL) {
+		if (!animated || Window() == NULL || ReduceMotion()) {
 			fOffset = target;
 			fTicker.Stop();
 			_Place();
@@ -9391,11 +9854,11 @@ private:
 // turns that row in; the mouse wheel and the arrow keys step it. The
 // message goes with "component" and "row" each time a wheel settles on
 // another row.
-class PickerView : public BControl {
+class PickerView : public Detail::InteractiveControl {
 public:
 	PickerView(const char* name, BMessage* message)
 		:
-		BControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
 			| B_FULL_UPDATE_ON_RESIZE),
 		fFocusComponent(0),
 		fSpinning(-1),
@@ -9674,7 +10137,7 @@ public:
 					Component& wheel = fComponents[i];
 					if (wheel.animationStart == 0)
 						continue;
-					float t = (now - wheel.animationStart) / 250000.0f;
+					float t = (now - wheel.animationStart) / (float)Motion::Settle;
 					wheel.offset = wheel.animationFrom + (wheel.animationTo
 						- wheel.animationFrom) * Detail::EaseOut(t);
 					if (t >= 1) {
@@ -9694,6 +10157,8 @@ public:
 
 	virtual void KeyDown(const char* bytes, int32 numBytes)
 	{
+		if (!IsEnabled())
+			return;
 		if (numBytes == 1 && _Valid(fFocusComponent)) {
 			switch (bytes[0]) {
 				case B_UP_ARROW:
@@ -9803,11 +10268,10 @@ private:
 		const Skin& skin = CurrentSkin();
 		BRect selection(wheel.left, middle - rowHeight / 2,
 			wheel.right, middle + rowHeight / 2);
-		float corner = ceilf(rowHeight * 0.22f);
+		float corner = fminf(Metrics::MediumRadius(), rowHeight / 3);
 		rgb_color accent = skin.displayActive;
 		CurrentTint(&accent);
-		bool focused = index == fFocusComponent && IsEnabled() && IsFocus()
-			&& Window() != NULL && Window()->IsActive();
+		bool focused = index == fFocusComponent && IsEnabled() && Detail::Focused(this);
 		float inset = focused ? 2 : 1;
 		SetHighColor(focused ? accent : MixColors(skin.pageBottom, accent, 0.5f));
 		FillRoundRect(selection, corner, corner);
@@ -9830,9 +10294,11 @@ private:
 				row <= last && row < (int32)component.rows.size(); row++) {
 			float distance = row * rowHeight - component.offset;
 			float y = middle + distance;
+			if (fabsf(distance) + (metrics.ascent + metrics.descent) / 2 > radius)
+				continue;
 			rgb_color color = skin.fieldText;
 			float fade = fmaxf(0.55f, 1 - fabsf(distance) / radius);
-			color.alpha = IsRowEnabled(index, row) ? (uint8)(255 * fade) : 80;
+			color.alpha = IsEnabled() && IsRowEnabled(index, row) ? (uint8)(255 * fade) : 80;
 			SetHighColor(color);
 			const char* text = component.rows[row].String();
 			float width = StringWidth(text);
@@ -9853,6 +10319,12 @@ private:
 	void _AnimateTo(int32 component, float offset)
 	{
 		Component& wheel = fComponents[component];
+		if (ReduceMotion()) {
+			wheel.animationStart = 0;
+			wheel.offset = offset;
+			Invalidate();
+			return;
+		}
 		wheel.animationFrom = wheel.offset;
 		wheel.animationTo = offset;
 		wheel.animationStart = system_time();
@@ -9912,6 +10384,19 @@ private:
 	float fMouseOffset = 0;
 	bool fMouseDragged = false;
 	Detail::Ticker fTicker;
+
+	virtual BRect FeedbackBounds(BPoint point)
+	{
+		int32 index = _ComponentAt(point);
+		if (index < 0)
+			return BRect();
+		BRect r = _WheelFrame(index);
+		float middle = floorf((r.top + r.bottom) / 2);
+		r.top = middle + (roundf((point.y - middle) / _RowHeight()) - 0.5f)
+			* _RowHeight();
+		r.bottom = r.top + _RowHeight() - 1;
+		return r.InsetByCopy(2, 1) & Bounds();
+	}
 };
 
 
@@ -10346,11 +10831,11 @@ private:
 // six weeks of days. Today is marked; a tap selects a day and sends the
 // message with "year", "month" (1-12) and "day"; a swipe across turns the
 // month. Days can carry a dot (events on them).
-class MonthView : public BControl {
+class MonthView : public Detail::InteractiveControl {
 public:
 	MonthView(const char* name, BMessage* message)
 		:
-		BControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
 			| B_FULL_UPDATE_ON_RESIZE),
 		fSwiped(0)
 	{
@@ -10488,7 +10973,7 @@ public:
 				rgb_color top = CurrentSkin().fillTop;
 				rgb_color bottom = CurrentSkin().fillBottom;
 				Detail::TintColors(top, bottom);
-				if (IsFocus() && Window() != NULL && Window()->IsActive()) {
+				if (Detail::Focused(this)) {
 					SetHighColor(text);
 					FillEllipse(center, radius + 2, radius + 2);
 					SetHighColor(panel);
@@ -10583,6 +11068,8 @@ public:
 
 	virtual void KeyDown(const char* bytes, int32 numBytes)
 	{
+		if (!IsEnabled())
+			return;
 		if (numBytes == 1) {
 			BDate date = fSelected;
 			switch (bytes[0]) {
@@ -10674,6 +11161,29 @@ private:
 	std::vector<int32> fMarked;
 	float fSwiped;
 	bool fTurned = false;
+
+	virtual BRect FeedbackBounds(BPoint point)
+	{
+		BRect bounds = Bounds();
+		float header = _HeaderHeight();
+		if (point.y < bounds.top + header) {
+			bounds.bottom = bounds.top + header * 0.6f;
+			if (point.x < bounds.Width() / 4)
+				bounds.right = bounds.Width() / 4;
+			else if (point.x > bounds.Width() * 0.75f)
+				bounds.left = bounds.Width() * 0.75f;
+			else
+				return BRect();
+			return bounds.Contains(point) ? bounds : BRect();
+		}
+		for (int32 i = 0; i < 42; i++) {
+			BRect cell = _Cell(i, (bounds.Width() + 1) / 7,
+				(bounds.Height() - header + 1) / 6, header);
+			if (cell.Contains(point))
+				return cell;
+		}
+		return BRect();
+	}
 };
 
 
@@ -10802,7 +11312,7 @@ public:
 	void ScrollTo(BPoint offset, bool animated)
 	{
 		offset = _Clamped(offset);
-		if (!animated || Window() == NULL) {
+		if (!animated || Window() == NULL || ReduceMotion()) {
 			fTicker.Stop();
 			_SetOffset(offset);
 			return;
@@ -11061,7 +11571,7 @@ public:
 				break;
 			case 'mVsc':
 			{
-				float t = (system_time() - fAnimationStart) / 300000.0f;
+				float t = (system_time() - fAnimationStart) / (float)Motion::Transition;
 				float eased = Detail::EaseOut(t);
 				BPoint offset(fAnimationFrom.x + (fAnimationTo.x
 					- fAnimationFrom.x) * eased, fAnimationFrom.y
@@ -11274,6 +11784,7 @@ private:
 			BPoint next = fOffset + BPoint(pixelsX, pixelsY);
 			if (phase == Detail::kWheelPhaseEnded)
 				return false;
+			fReduceMotion = ReduceMotion();
 			if (_Clamped(next) == fOffset && !fBounces)
 				return false;
 			fDragging = true;
@@ -11294,7 +11805,7 @@ private:
 			if (delta == 0)
 				continue;
 			bool outside = value + delta < low || value + delta > high;
-			if (outside && !fBounces) {
+			if (outside && (!fBounces || (fReduceMotion && (axis == 0 || fRefresh == NULL)))) {
 				value = fmaxf(low, fminf(high, value + delta));
 				continue;
 			}
@@ -11305,8 +11816,10 @@ private:
 					if (over > TargetSize() * 0.6f)
 						continue;
 					delta *= 0.3f;
-				} else
-					delta *= 0.45f;
+				} else {
+					float distance = fmaxf(0, fmaxf(low - value, value - high));
+					delta *= 0.55f / (1 + distance / (2 * TargetSize()));
+				}
 			}
 			value += delta;
 		}
@@ -11346,6 +11859,7 @@ private:
 	bool fHorizontal;
 	bool fVertical;
 	bool fBounces;
+	bool fReduceMotion = false;
 	bool fShowIndicators;
 	bool fScrollsToTop;
 	BRect fInsets = BRect(0, 0, 0, 0);
@@ -11399,6 +11913,7 @@ public:
 		BString title;
 		BString subtitle;
 		BString badge;
+		Tone badgeTone = B_TONE_NEUTRAL;
 		Icon icon;			// template or full colour
 		BBitmap* picture;	// fills the tile (a photo); owned by the grid
 		Glyph glyph;
@@ -11609,7 +12124,7 @@ public:
 			if (frame.Intersects(update))
 				_DrawItem(i, frame, panel, text);
 		}
-		if (IsFocus() && Window() != NULL && Window()->IsActive()
+		if (Detail::Focused(this)
 			&& fFocus < (int32)fFrames.size()) {
 			SetHighColor(CurrentSkin().displayActive);
 			StrokeRect(fFrames[fFocus].InsetByCopy(-2, -2));
@@ -11758,7 +12273,7 @@ protected:
 			// DrawBadge overhangs its anchor. Keep it inside the tile clip.
 			float inset = ceilf(size * 0.6f);
 			DrawBadge(this, item->badge.String(),
-				BPoint(art.right - inset, art.top + inset));
+				BPoint(art.right - inset, art.top + inset), item->badgeTone);
 		}
 		if (fEditing) {
 			// a check circle in the corner
@@ -12303,7 +12818,7 @@ public:
 			// Stopping the runner leaves ticks already queued on the window.
 			if (!IsAnimating())
 				return;
-			float t = (system_time() - fStart) / 320000.0f;
+			float t = (system_time() - fStart) / (float)Motion::Transition;
 			float travel = _SlideDistance();
 			float eased = Detail::EaseOut(t);
 			if (fForward) {
@@ -12351,6 +12866,10 @@ private:
 		fDeleteOutgoing = deleteOutgoing;
 		if (IsHidden(outgoing))
 			outgoing->Show();
+		if (ReduceMotion()) {
+			_Finish();
+			return;
+		}
 		float travel = _SlideDistance();
 		incoming->MoveTo(forward ? travel : roundf(-travel * 0.3f), 0);
 		fStart = system_time();
@@ -12666,7 +13185,7 @@ NavigationPage::SetHidesBackButton(bool hides)
 
 // A command group along the bottom, with an icon above each label.
 // A tap selects a tab and sends the message with "index".
-class TabBarView : public BControl {
+class TabBarView : public Detail::InteractiveControl {
 public:
 	virtual ~TabBarView() { Detail::DetachAccessible(this); }
 
@@ -12686,7 +13205,7 @@ public:
 
 	TabBarView(const char* name, BMessage* message)
 		:
-		BControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE
 			| B_FULL_UPDATE_ON_RESIZE),
 		fPressed(-1)
 	{
@@ -12727,9 +13246,10 @@ public:
 		}
 	}
 
-	void SetBadge(int32 index, const char* badge)
+	void SetBadge(int32 index, const char* badge, Tone tone = B_TONE_NEUTRAL)
 	{
 		if (_Valid(index)) {
+			fItems[index].badgeTone = tone;
 			fItems[index].badge = badge;
 			Invalidate();
 		}
@@ -12799,8 +13319,7 @@ public:
 			BRect face = cell.InsetByCopy(4, 4);
 			if (selected || i == fPressed) {
 				float r = face.Height() / 2;
-				if (selected && IsEnabled() && IsFocus() && Window() != NULL
-					&& Window()->IsActive()) {
+				if (selected && IsEnabled() && Detail::Focused(this)) {
 					SetHighColor(Detail::ActiveText());
 					FillRoundRect(face.InsetByCopy(-2, -2), r + 2, r + 2);
 				}
@@ -12832,7 +13351,7 @@ public:
 				Detail::MakeColor(0, 0, 0, 0));
 			if (!item.badge.IsEmpty())
 				DrawBadge(this, item.badge.String(), BPoint(box.right + glyph
-					* 0.35f, box.top + 1));
+					* 0.35f, box.top + 1), item.badgeTone);
 		}
 	}
 
@@ -12860,6 +13379,8 @@ public:
 
 	virtual void KeyDown(const char* bytes, int32 numBytes)
 	{
+		if (!IsEnabled())
+			return;
 		if (IsEnabled() && numBytes == 1 && !fItems.empty()) {
 			int32 direction = 0;
 			if (bytes[0] == B_LEFT_ARROW)
@@ -12909,6 +13430,7 @@ private:
 		Glyph glyph = B_GLYPH_NONE;
 		Icon icon;
 		BString badge;
+		Tone badgeTone = B_TONE_NEUTRAL;
 		bool enabled = true;
 	};
 
@@ -12952,6 +13474,13 @@ private:
 
 	std::vector<Item> fItems;
 	int32 fPressed;
+
+	virtual BRect FeedbackBounds(BPoint point)
+	{
+		int32 index = _ItemAt(point);
+		return _Valid(index) && fItems[index].enabled
+			? _ItemRect(index).InsetByCopy(4, 4) : BRect();
+	}
 };
 
 
@@ -13008,10 +13537,11 @@ public:
 		_Rebuild();
 	}
 
-	void SetBadge(int32 index, const char* badge)
+	void SetBadge(int32 index, const char* badge, Tone tone = B_TONE_NEUTRAL)
 	{
 		if (index < 0 || index >= (int32)fTabs.size())
 			return;
+		fTabs[index].badgeTone = tone;
 		fTabs[index].badge = badge;
 		_Rebuild();
 	}
@@ -13094,6 +13624,7 @@ private:
 		Icon icon;
 		bool hasIcon = false;
 		BString badge;
+		Tone badgeTone = B_TONE_NEUTRAL;
 	};
 
 	int32 _VisibleCount() const
@@ -13111,7 +13642,7 @@ private:
 			fBar->AddItem(fTabs[i].label.String(), fTabs[i].glyph);
 			if (fTabs[i].hasIcon)
 				fBar->SetItemIcon(i, fTabs[i].icon);
-			fBar->SetBadge(i, fTabs[i].badge.String());
+			fBar->SetBadge(i, fTabs[i].badge.String(), fTabs[i].badgeTone);
 		}
 		fMoreIndex = -1;
 		if (visible < (int32)fTabs.size()) {
@@ -13125,8 +13656,7 @@ private:
 					fMoreList->SetTarget(this);
 				fMorePage = new BGroupView(B_VERTICAL, 0);
 				fMorePage->SetName(Detail::KitString("More"));
-				fMorePage->GroupLayout()->AddView(new BScrollView("more scroll",
-					fMoreList, 0, false, true, B_NO_BORDER));
+				fMorePage->GroupLayout()->AddView(Scroll("more scroll", fMoreList));
 				fCards->CardLayout()->AddView(fMorePage);
 			}
 			while (fMoreList->CountItems() > 0)
@@ -13454,6 +13984,10 @@ public:
 
 	virtual void Show()
 	{
+		if (ReduceMotion()) {
+			BWindow::Show();
+			return;
+		}
 		// from below the owner's bottom edge up into place
 		BRect owner = _OwnerFrame();
 		MoveTo(fTarget.left, owner.bottom);
@@ -13469,6 +14003,10 @@ public:
 		if (fClosing)
 			return;
 		fClosing = true;
+		if (ReduceMotion()) {
+			PostMessage(B_QUIT_REQUESTED);
+			return;
+		}
 		fStart = system_time();
 		if (fRunner == NULL) {
 			BMessage tick('mVmd');
@@ -13482,7 +14020,7 @@ public:
 		switch (message->what) {
 			case 'mVmd':
 			{
-				float t = (system_time() - fStart) / 300000.0f;
+				float t = (system_time() - fStart) / (float)Motion::Transition;
 				float eased = Detail::EaseOut(t);
 				BRect owner = _OwnerFrame();
 				float from = fClosing ? fTarget.top : owner.bottom;
@@ -13927,8 +14465,7 @@ public:
 	{
 		SetViewColor(B_TRANSPARENT_COLOR);
 		fEditor = new Editor(this);
-		fScroll = new BScrollView("text scroll", fEditor, 0, false, true,
-			B_NO_BORDER);
+		fScroll = Scroll("text scroll", fEditor);
 		AddChild(fScroll);
 	}
 
@@ -15727,6 +16264,1068 @@ Detail::TouchRouteFilter::Filter(BMessage* message, BHandler**)
 }
 
 
+// #pragma mark - Choices and filters (version 6)
+
+namespace Detail {
+
+class ChoiceList : public BControl {
+public:
+	virtual ~ChoiceList() { DetachAccessible(this); }
+
+	virtual void AttachedToWindow()
+	{
+		BControl::AttachedToWindow();
+#ifdef B_MOBILE_KIT_ACCESSIBILITY
+		AttachChoices(this, B_ACCESSIBLE_ROLE_GROUP);
+#endif
+	}
+
+	virtual void DetachedFromWindow()
+	{
+		fPressed = fHover = -1;
+		DetachAccessible(this);
+		BControl::DetachedFromWindow();
+	}
+
+	virtual BSize MinSize()
+	{
+		float width = TargetSize();
+		for (size_t i = 0; i < fLabels.size(); i++)
+			width = fmaxf(width, ceilf(StringWidth(
+				fKind == kRadio ? fLabels[i].String() : Label()))
+				+ TargetSize() + Metrics::Space(2) + (fRemove ? TargetSize() : 0));
+		return BLayoutUtils::ComposeSize(ExplicitMinSize(),
+			BSize(width, TargetSize() * std::max(1, _ChoiceCount())));
+	}
+
+	virtual BSize MaxSize()
+	{
+		return BLayoutUtils::ComposeSize(ExplicitMaxSize(),
+			BSize(fKind == kChip ? MinSize().width : B_SIZE_UNLIMITED, MinSize().height));
+	}
+
+	virtual BSize PreferredSize() { return MinSize(); }
+
+	virtual void SetLabel(const char* label)
+	{
+		BControl::SetLabel(label);
+		InvalidateLayout();
+		Invalidate();
+	}
+
+	virtual void SetValue(int32 value)
+	{
+		if (fKind != kRadio)
+			value = value != 0;
+		else if (value < -1 || value >= _ChoiceCount())
+			return;
+		BControl::SetValue(value);
+	}
+
+	virtual void Draw(BRect update)
+	{
+		FillBarBehind(this, update);
+		const Skin& skin = CurrentSkin();
+		float pad = Metrics::Space();
+		PushState();
+		SetDrawingMode(B_OP_ALPHA);
+		for (int32 i = 0; i < _ChoiceCount(); i++) {
+			BRect row = _Row(i);
+			if (!row.Intersects(update))
+				continue;
+			bool selected = _Selected(i);
+			bool chip = fKind == kChip;
+			bool active = selected && chip;
+			BRect face = chip ? VisibleRect(row) : row.InsetByCopy(2, 3);
+			float radius = chip ? Metrics::PillRadius(face) : Metrics::MediumRadius();
+			if (IsEnabled() && Focused(this) && i == std::max(0, fKind == kRadio
+					? Value() : 0))
+				DrawFocus(this, face, radius, 2);
+			rgb_color ink = Muted(active ? ActiveText() : skin.controlText, IsEnabled());
+			rgb_color top = skin.fillTop, bottom = skin.fillBottom;
+			TintColors(top, bottom);
+			if (chip) {
+				DrawPlate(this, face, radius, active ? top : skin.controlTop,
+					active ? bottom : skin.controlBottom);
+			} else {
+				SetHighColor(Parent() != NULL && Parent()->ViewColor() != B_TRANSPARENT_COLOR
+					? Parent()->ViewColor() : ui_color(B_PANEL_BACKGROUND_COLOR));
+				FillRoundRect(face, radius, radius);
+			}
+			if (IsEnabled() && (i == fHover || i == fPressed))
+				StateWash(this, face, radius, fPressed == i && fHover == i);
+
+			float r = floorf(ControlHeight() * 0.31f);
+			BPoint center(floorf(row.left + TargetSize() / 2),
+				floorf((row.top + row.bottom) / 2));
+			BRect box = LayoutRect(row, BRect(center.x - r, center.y - r,
+				center.x + r, center.y + r));
+			if (!chip) {
+				float corner = fKind == kRadio ? r : Metrics::SmallRadius();
+				DrawPlate(this, box, corner, selected ? top : skin.trackTop,
+					selected ? bottom : skin.trackBottom);
+				if (!selected) {
+					SetHighColor(Muted(skin.displaySecondary, IsEnabled()));
+					StrokeRoundRect(box, corner, corner);
+				}
+				if (selected && fKind == kRadio) {
+					SetHighColor(Muted(ActiveText(), IsEnabled()));
+					FillEllipse(box.InsetByCopy(ceilf(r / 2), ceilf(r / 2)));
+				} else if (selected)
+					DrawGlyph(this, B_GLYPH_CHECK, box.InsetByCopy(2, 2),
+						Muted(ActiveText(), IsEnabled()));
+			} else if (active)
+				DrawGlyph(this, B_GLYPH_CHECK, box, ink);
+			if (fRemove)
+				DrawGlyph(this, B_GLYPH_CLOSE, _Close().InsetByCopy(
+					floorf(TargetSize() * 0.3f), floorf(TargetSize() * 0.3f)), ink);
+			BRect label = face;
+			label.left += chip && !active ? pad * 2 : TargetSize();
+			label.right -= fRemove ? TargetSize() : pad * 2;
+			BString text(fKind == kRadio ? fLabels[i].String() : Label());
+			TruncateString(&text, B_TRUNCATE_END, fmaxf(0, label.Width()));
+			if (!chip)
+				label.right = label.left + ceilf(StringWidth(text.String()));
+			DrawCentered(this, text.String(), LayoutRect(row, label), ink,
+				active ? skin.selectedEmboss : skin.controlEmboss);
+		}
+		PopState();
+	}
+
+	virtual void MouseDown(BPoint point)
+	{
+		if (!IsEnabled())
+			return;
+		fPressed = fHover = _Hit(point);
+		fClosing = _Close().Contains(point);
+		SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+		Invalidate();
+	}
+
+	virtual void MouseMoved(BPoint point, uint32 transit, const BMessage*)
+	{
+		int32 index = transit == B_EXITED_VIEW ? -1 : _Hit(point);
+		if (index != fHover) {
+			fHover = index;
+			Invalidate();
+		}
+	}
+
+	virtual void MouseUp(BPoint point)
+	{
+		int32 index = fPressed;
+		fPressed = fHover = -1;
+		Invalidate();
+		if (index >= 0 && _Hit(point) == index && fClosing == _Close().Contains(point))
+			_Choose(index, fClosing);
+	}
+
+	virtual void KeyDown(const char* bytes, int32 length)
+	{
+		if (length == 1 && IsEnabled()) {
+			int32 i = fKind == kRadio ? std::max(0, Value()) : 0;
+			if (bytes[0] == B_SPACE || bytes[0] == B_ENTER)
+				return _Choose(i, false);
+			if (fRemove && (bytes[0] == B_DELETE || bytes[0] == B_BACKSPACE))
+				return _Choose(0, true);
+			if (fKind == kRadio) {
+				if (bytes[0] == B_UP_ARROW || bytes[0] == B_LEFT_ARROW)
+					return _Choose(i - 1, false);
+				if (bytes[0] == B_DOWN_ARROW || bytes[0] == B_RIGHT_ARROW)
+					return _Choose(i + 1, false);
+			}
+		}
+		BControl::KeyDown(bytes, length);
+	}
+
+protected:
+	enum Kind { kCheck, kRadio, kChip };
+
+	ChoiceList(const char* name, const char* label, BMessage* message,
+		Kind kind, bool remove = false)
+		:
+		BControl(name, label, message, B_WILL_DRAW | B_NAVIGABLE | B_FULL_UPDATE_ON_RESIZE),
+		fKind(kind),
+		fRemove(remove)
+	{
+		SetViewColor(B_TRANSPARENT_COLOR);
+		if (kind != kRadio)
+			_Append(label);
+		else
+			SetValueNoUpdate(-1);
+	}
+
+	void _Append(const char* label)
+	{
+		fLabels.push_back(BString(label));
+		InvalidateLayout();
+		Invalidate();
+	}
+
+private:
+	int32 _ChoiceCount() const { return (int32)fLabels.size(); }
+	bool _Selected(int32 i) const { return fKind == kRadio ? Value() == i : Value() != 0; }
+
+	BRect _Row(int32 i) const
+	{
+		BRect r = Bounds();
+		r.top += i * TargetSize();
+		r.bottom = r.top + TargetSize() - 1;
+		return r;
+	}
+
+	BRect _Close() const
+	{
+		if (!fRemove)
+			return BRect();
+		BRect r = _Row(0);
+		r.left = r.right - TargetSize() + 1;
+		return LayoutRect(Bounds(), r);
+	}
+
+	int32 _Hit(BPoint point) const
+	{
+		if (Bounds().Contains(point)) {
+			for (int32 i = 0; i < _ChoiceCount(); i++) {
+				if (_Row(i).Contains(point))
+					return i;
+			}
+		}
+		return -1;
+	}
+
+	void _Choose(int32 index, bool remove)
+	{
+		if (!IsEnabled() || index < 0 || index >= _ChoiceCount())
+			return;
+		if (!remove)
+			SetValue(fKind == kRadio ? index : !Value());
+		if (Message() != NULL) {
+			BMessage event(*Message());
+			event.AddInt32("index", index);
+			event.AddBool("remove", remove);
+			Invoke(&event);
+		}
+	}
+
+#ifdef B_MOBILE_KIT_ACCESSIBILITY
+	friend class ChoiceAccessible<ChoiceList>;
+
+	void _DescribeChoice(int32 index, AccessibleChoice& item)
+	{
+		item.name = fKind == kRadio ? fLabels[index].String() : Label();
+		item.role = fKind == kRadio ? B_ACCESSIBLE_ROLE_RADIO_BUTTON
+			: B_ACCESSIBLE_ROLE_CHECK_BOX;
+		item.states = B_ACCESSIBLE_STATE_CHECKABLE;
+		if (_Selected(index))
+			item.states |= B_ACCESSIBLE_STATE_CHECKED;
+		if (!IsEnabled())
+			item.states |= B_ACCESSIBLE_STATE_DISABLED;
+		item.frame = _Row(index);
+		item.close = _Close();
+	}
+
+	void _ActOnChoice(int32 index, bool close, accessible_action)
+	{
+		_Choose(index, close);
+	}
+#endif
+
+	Kind fKind;
+	bool fRemove;
+	std::vector<BString> fLabels;
+	int32 fPressed = -1;
+	int32 fHover = -1;
+	bool fClosing = false;
+};
+
+} // namespace Detail
+
+
+class Checkbox : public Detail::ChoiceList {
+public:
+	Checkbox(const char* name, const char* label, BMessage* message)
+		: ChoiceList(name, label, message, kCheck) {}
+};
+
+
+class RadioGroup : public Detail::ChoiceList {
+public:
+	RadioGroup(const char* name, BMessage* message)
+		: ChoiceList(name, NULL, message, kRadio) {}
+
+	void AddOption(const char* label) { _Append(label); }
+};
+
+
+// The owner removes the chip on "remove" = true. Taps elsewhere toggle it.
+class Chip : public Detail::ChoiceList {
+public:
+	Chip(const char* name, const char* label, BMessage* message, bool removable = false)
+		: ChoiceList(name, label, message, kChip, removable) {}
+};
+
+
+// Value() is the lower endpoint. The final message carries both endpoints.
+class RangeSlider : public Detail::InteractiveControl {
+public:
+	RangeSlider(const char* name, BMessage* message, int32 minimum = 0,
+		int32 maximum = 100)
+		:
+		InteractiveControl(name, NULL, message, B_WILL_DRAW | B_NAVIGABLE | B_FULL_UPDATE_ON_RESIZE),
+		fMin(std::min(minimum, maximum)),
+		fMax(std::max(minimum, maximum)),
+		fUpper(fMax)
+	{
+		SetViewColor(B_TRANSPARENT_COLOR);
+		SetValueNoUpdate(fMin);
+	}
+
+	virtual ~RangeSlider() { Detail::DetachAccessible(this); }
+
+	virtual void AttachedToWindow()
+	{
+		BControl::AttachedToWindow();
+		SetDirectTouch(this);
+#ifdef B_MOBILE_KIT_ACCESSIBILITY
+		Detail::AttachChoices(this, B_ACCESSIBLE_ROLE_GROUP);
+#endif
+	}
+
+	virtual void DetachedFromWindow()
+	{
+		SetDirectTouch(this, false);
+		fTracking = false;
+		Detail::DetachAccessible(this);
+		BControl::DetachedFromWindow();
+	}
+
+	int32 Lower() const { return Value(); }
+	int32 Upper() const { return fUpper; }
+	virtual void SetValue(int32 value) { SetRange(value, fUpper); }
+
+	void SetRange(int32 lower, int32 upper)
+	{
+		fUpper = std::min(fMax, std::max(fMin, upper));
+		BControl::SetValue(std::min(fUpper, std::max(fMin, lower)));
+		Invalidate();
+	}
+
+	virtual BSize MinSize()
+	{
+		return BLayoutUtils::ComposeSize(ExplicitMinSize(),
+			BSize(TargetSize() * 4, TargetSize()));
+	}
+
+	virtual BSize MaxSize()
+	{
+		return BLayoutUtils::ComposeSize(ExplicitMaxSize(),
+			BSize(B_SIZE_UNLIMITED, TargetSize()));
+	}
+
+	virtual void Draw(BRect update)
+	{
+		FillBarBehind(this, update);
+		Detail::DrawLevel(this, _Track(), _Fraction(Upper()), IsEnabled(),
+			fTracking || Detail::Focused(this), _Fraction(Lower()), !fHigh);
+	}
+
+	virtual void MouseDown(BPoint point)
+	{
+		if (!IsEnabled())
+			return;
+		fTracking = true;
+		fHigh = _At(point) > ((double)Lower() + Upper()) / 2;
+		if (Lower() == Upper())
+			fHigh = _At(point) > Lower() || Lower() == fMin;
+		SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS | B_NO_POINTER_HISTORY);
+		_Change(_At(point), false);
+	}
+
+	virtual void MouseMoved(BPoint point, uint32, const BMessage*)
+	{
+		if (fTracking && IsEnabled())
+			_Change(_At(point), false);
+	}
+
+	virtual void MouseUp(BPoint point)
+	{
+		if (fTracking) {
+			fTracking = false;
+			if (IsEnabled())
+				_Change(_At(point), true);
+			Invalidate();
+		}
+	}
+
+	virtual void KeyDown(const char* bytes, int32 length)
+	{
+		if (IsEnabled() && length == 1) {
+			switch (bytes[0]) {
+				case B_SPACE:
+				case B_ENTER:
+					fHigh = !fHigh;
+					Invalidate();
+					return;
+				case B_HOME: return _Change(fMin, true);
+				case B_END: return _Change(fMax, true);
+				case B_LEFT_ARROW:
+				case B_RIGHT_ARROW:
+					return _Step((bytes[0] == B_RIGHT_ARROW) != Detail::IsRightToLeft());
+				case B_UP_ARROW: return _Step(true);
+				case B_DOWN_ARROW: return _Step(false);
+			}
+		}
+		BControl::KeyDown(bytes, length);
+	}
+
+private:
+	BRect _Track() const { return Bounds().InsetByCopy(ceilf(TargetSize() / 2), 0); }
+
+	float _Fraction(int32 value) const
+	{
+		float t = (value - (double)fMin) / std::max(1.0, fMax - (double)fMin);
+		return Detail::IsRightToLeft() ? 1 - t : t;
+	}
+
+	int32 _At(BPoint point) const
+	{
+		BRect r = _Track();
+		double t = std::min(1.0, std::max(0.0, (point.x - r.left) / fmax(1, r.Width())));
+		return (int32)round(fMin + (Detail::IsRightToLeft() ? 1 - t : t)
+			* (fMax - (double)fMin));
+	}
+
+	void _Step(bool up)
+	{
+		int32 v = fHigh ? Upper() : Lower();
+		if (up ? v < fMax : v > fMin)
+			_Change(up ? v + 1 : v - 1, true);
+	}
+
+	void _Change(int32 value, bool commit)
+	{
+		if (fHigh)
+			SetRange(Lower(), std::max(value, Lower()));
+		else
+			SetRange(value, Upper());
+		if (commit && Message() != NULL) {
+			BMessage event(*Message());
+			event.SetInt32("lower", Lower());
+			event.SetInt32("upper", Upper());
+			Invoke(&event);
+		}
+	}
+
+#ifdef B_MOBILE_KIT_ACCESSIBILITY
+	friend class Detail::ChoiceAccessible<RangeSlider>;
+	int32 _ChoiceCount() const { return 2; }
+
+	void _DescribeChoice(int32 index, Detail::AccessibleChoice& item)
+	{
+		item.name = index ? Detail::KitString("Upper limit") : Detail::KitString("Lower limit");
+		item.role = B_ACCESSIBLE_ROLE_SLIDER;
+		item.actions = B_ACCESSIBLE_ACTION_INCREMENT | B_ACCESSIBLE_ACTION_DECREMENT;
+		if (!IsEnabled())
+			item.states |= B_ACCESSIBLE_STATE_DISABLED;
+		item.minimum = index ? Lower() : fMin;
+		item.maximum = index ? fMax : Upper();
+		item.current = index ? Upper() : Lower();
+		item.value << (int32)item.current;
+		float x = _Track().left + _Fraction(item.current) * _Track().Width();
+		item.frame = BRect(x - TargetSize() / 2, Bounds().top,
+			x + TargetSize() / 2, Bounds().bottom);
+	}
+
+	void _ActOnChoice(int32 index, bool, accessible_action action)
+	{
+		if (IsEnabled()) {
+			fHigh = index != 0;
+			_Step(action == B_ACCESSIBLE_ACTION_INCREMENT);
+		}
+	}
+#endif
+
+	int32 fMin, fMax, fUpper;
+	bool fHigh = false;
+	bool fTracking = false;
+};
+
+
+// #pragma mark - Feedback and disclosure
+
+namespace Detail {
+
+class Symbol : public BView {
+public:
+	Symbol(Glyph glyph, Tone tone, float size)
+		:
+		BView("symbol", B_WILL_DRAW),
+		fGlyph(glyph),
+		fTone(tone)
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		SetExplicitMinSize(BSize(size, size));
+		SetExplicitMaxSize(BSize(size, size));
+	}
+
+	virtual void Draw(BRect)
+	{
+		BRect box = Bounds();
+		if (fTone == B_TONE_NEUTRAL) {
+			DrawGlyph(this, fGlyph, box, CurrentSkin().displayActive);
+		} else {
+			SetHighColor(ToneColor(fTone));
+			FillEllipse(box);
+			float inset = roundf(box.Width() * 0.18f);
+			DrawGlyph(this, fGlyph, box.InsetByCopy(inset, inset), make_color(255, 255, 255));
+		}
+	}
+
+private:
+	Glyph fGlyph;
+	Tone fTone;
+};
+
+
+class Explanation : public BTextView {
+public:
+	Explanation(const char* text, alignment align)
+		:
+		BTextView("description")
+	{
+		SetText(text);
+		MakeEditable(false);
+		MakeSelectable(false);
+		SetAlignment(align);
+		SetWordWrap(true);
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
+		_Update();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		BTextView::MessageReceived(message);
+		if (message->what == B_COLORS_UPDATED)
+			_Update();
+	}
+
+private:
+	void _Update()
+	{
+		BFont font = Metrics::Font(Metrics::Body);
+		rgb_color ink = ui_color(B_PANEL_TEXT_COLOR);
+		SetFontAndColor(&font, B_FONT_ALL, &ink);
+	}
+};
+
+} // namespace Detail
+
+
+class InlineBanner : public BGroupView {
+public:
+	InlineBanner(const char* text, Tone tone = B_TONE_INFO, BControl* action = NULL)
+		:
+		BGroupView("banner", B_HORIZONTAL, Metrics::Space(1.5f))
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		GroupLayout()->SetInsets(Metrics::Space());
+		Glyph glyph = tone == B_TONE_SUCCESS ? B_GLYPH_CHECK
+			: tone == B_TONE_WARNING ? B_GLYPH_WARNING
+			: tone == B_TONE_ERROR ? B_GLYPH_CLEAR : B_GLYPH_INFO;
+		GroupLayout()->AddView(new Detail::Symbol(glyph, tone, ControlHeight()));
+		GroupLayout()->AddView(new Detail::Explanation(text,
+			Detail::IsRightToLeft() ? B_ALIGN_RIGHT : B_ALIGN_LEFT), 1);
+		if (action != NULL)
+			GroupLayout()->AddView(action);
+	}
+};
+
+
+class EmptyState : public BGroupView {
+public:
+	EmptyState(Glyph glyph, const char* title, const char* explanation,
+		BControl* action = NULL)
+		:
+		BGroupView("empty state", B_VERTICAL, Metrics::Space())
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		GroupLayout()->SetInsets(Metrics::Space(2));
+		GroupLayout()->AddView(new Detail::Symbol(glyph, B_TONE_NEUTRAL, TargetSize()));
+		BStringView* heading = new BStringView("title", title);
+		BFont font = Metrics::Font(Metrics::Title);
+		heading->SetFont(&font);
+		heading->SetAlignment(B_ALIGN_CENTER);
+		GroupLayout()->AddView(heading);
+		GroupLayout()->AddView(new Detail::Explanation(explanation, B_ALIGN_CENTER));
+		if (action != NULL)
+			GroupLayout()->AddView(action);
+	}
+};
+
+
+// Static placeholders need no timer and respect reduced motion. Replace the
+// whole view with the real rows once the model has loaded.
+class SkeletonView : public BView {
+public:
+	explicit SkeletonView(int32 rows = 3)
+		:
+		BView("loading", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE),
+		fRows(std::max(1, rows))
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		float height = TargetSize() * fRows;
+		SetExplicitMinSize(BSize(3 * TargetSize(), height));
+		SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, height));
+	}
+
+	virtual void Draw(BRect update)
+	{
+		float gap = Metrics::Space();
+		SetHighColor(MixColors(CurrentSkin().pageBottom, CurrentSkin().pageText, 0.17f));
+		for (int32 i = 0; i < fRows; i++) {
+			float y = i * TargetSize();
+			BRect box(gap, y + gap, TargetSize() - gap, y + TargetSize() - gap);
+			FillEllipse(Detail::LayoutRect(Bounds(), box));
+			BRect line(TargetSize() + gap, y + gap * 2, Bounds().right * 0.85f,
+				y + gap * 3);
+			FillRoundRect(Detail::LayoutRect(Bounds(), line), gap / 2, gap / 2);
+			line.OffsetBy(0, gap * 2);
+			line.right -= line.Width() * (i % 2 ? 0.25f : 0.4f);
+			FillRoundRect(Detail::LayoutRect(Bounds(), line), gap / 2, gap / 2);
+		}
+	}
+
+private:
+	int32 fRows;
+};
+
+
+class ExpansionPanel : public BGroupView {
+public:
+	ExpansionPanel(const char* title, BView* content, bool expanded = false)
+		:
+		BGroupView("disclosure", B_VERTICAL, Metrics::Space()),
+		fHeader(new Header(this, title)),
+		fBody(content)
+	{
+		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+		GroupLayout()->AddView(fHeader);
+		GroupLayout()->AddView(fBody);
+		SetExpanded(expanded);
+	}
+
+	bool IsExpanded() const { return !fBody->IsHidden(fBody); }
+
+	void SetExpanded(bool expanded)
+	{
+		if (expanded != IsExpanded()) {
+			if (expanded)
+				fBody->Show();
+			else
+				fBody->Hide();
+		}
+		fHeader->SetGlyph(expanded ? B_GLYPH_REMOVE : B_GLYPH_ADD);
+		fHeader->SetValue(expanded);
+		InvalidateLayout();
+	}
+
+private:
+	class Header : public MetalButton {
+	public:
+		Header(ExpansionPanel* owner, const char* title)
+			:
+			MetalButton("disclosure", title, NULL),
+			fOwner(owner)
+		{
+		}
+
+		virtual status_t Invoke(BMessage* = NULL)
+		{
+			if (IsEnabled())
+				fOwner->SetExpanded(!fOwner->IsExpanded());
+			return B_OK;
+		}
+
+	private:
+		ExpansionPanel* fOwner;
+	};
+
+	Header* fHeader;
+	BView* fBody;
+};
+
+
+// A timed, non-modal alternative to a passive Toast. Copy the undo message
+// (including a stable record identifier) before the caller changes its model.
+class Snackbar : public BWindow {
+public:
+	Snackbar(BWindow* owner, const char* text, const BMessenger& target,
+		const BMessage& action, const char* label = NULL)
+		:
+		BWindow(owner->Frame(), "snackbar", B_NO_BORDER_WINDOW_LOOK,
+			B_FLOATING_SUBSET_WINDOW_FEEL, B_NOT_MOVABLE | B_NOT_RESIZABLE
+				| B_ASYNCHRONOUS_CONTROLS | B_CLOSE_ON_ESCAPE),
+		fTarget(target),
+		fAction(action),
+		fAnnouncement(text)
+	{
+		AddToSubset(owner);
+		MetalButton* button = new MetalButton("action",
+			label != NULL ? label : Detail::KitString("Undo"), new BMessage('mVun'),
+			B_PILL_BUTTON, label != NULL ? B_GLYPH_NONE : B_GLYPH_UNDO);
+		button->SetProminent(true);
+		BStringView* notice = new BStringView("message", text);
+		notice->SetExplicitMinSize(BSize(0, B_SIZE_UNSET));
+		notice->SetTruncation(B_TRUNCATE_END);
+		float gap = Metrics::Space();
+		BLayoutBuilder::Group<>(this, B_HORIZONTAL, gap)
+			.SetInsets(2 * gap, gap, gap, gap)
+			.Add(notice, 1)
+			.Add(button);
+		BRect area = owner->Frame();
+		float width = fminf(area.Width() - 4 * gap, TargetSize() * 10);
+		ResizeTo(width, TargetSize() + 2 * gap);
+		MoveTo(area.left + floorf((area.Width() - width) / 2),
+			area.bottom - Bounds().Height() - TargetSize() - 2 * gap);
+		button->MakeFocus(true);
+	}
+
+	void Go(bigtime_t duration = 6000000)
+	{
+		BMessage quit(B_QUIT_REQUESTED);
+		BMessageRunner::StartSending(BMessenger(this), &quit, duration, 1);
+#ifdef B_MOBILE_KIT_ACCESSIBILITY
+		BAccessible::Announce(fAnnouncement.String());
+#endif
+		Show();
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		if (message->what == 'mVun') {
+			if (fTarget.IsValid()) {
+				fTarget.SendMessage(&fAction, (BHandler*)NULL, 100000);
+				fTarget = BMessenger();
+			}
+			PostMessage(B_QUIT_REQUESTED);
+			return;
+		}
+		BWindow::MessageReceived(message);
+	}
+
+private:
+	BMessenger fTarget;
+	BMessage fAction;
+	BString fAnnouncement;
+};
+
+
+inline void
+ShowToast(BWindow* owner, const char* text, const BMessenger& target,
+	const BMessage& undo)
+{
+	(new Snackbar(owner, text, target, undo))->Go();
+}
+
+
+// Attach with view->AddFilter(menu). Secondary clicks, long presses and
+// Shift+F10 share the same choices and original row index.
+class ContextMenu : public GestureFilter {
+public:
+	explicit ContextMenu(const char* title, BMessenger target = BMessenger())
+		:
+		GestureFilter(B_GESTURE_LONG_PRESS, BMessenger(), &_Trigger()),
+		fTitle(title),
+		fTarget(target)
+	{
+	}
+
+	void AddAction(const char* label, const BMessage& action,
+		ActionStyle style = B_ACTION_DEFAULT)
+	{
+		fActions.push_back({ BString(label), action, style });
+	}
+
+	virtual filter_result Filter(BMessage* message, BHandler** target)
+	{
+		BView* view = dynamic_cast<BView*>(*target);
+		bool key = (message->what == B_UNMAPPED_KEY_DOWN || message->what == B_KEY_DOWN)
+			&& message->GetInt32("key", -1) == B_F10_KEY
+			&& (message->GetInt32("modifiers", 0) & B_SHIFT_KEY) != 0;
+		if (view == NULL || (!key && message->what != _Trigger().what))
+			return GestureFilter::Filter(message, target);
+		if (!key && message->GetInt32("state", 0) != B_GESTURE_BEGAN)
+			return B_SKIP_MESSAGE;
+		BControl* control = dynamic_cast<BControl*>(view);
+		if (fActions.empty() || (control != NULL && !control->IsEnabled()))
+			return B_SKIP_MESSAGE;
+		int32 index = message->GetInt32("index", -1);
+		if (key) {
+			if (BListView* list = dynamic_cast<BListView*>(view))
+				index = list->CurrentSelection();
+		} else if (dynamic_cast<MetalButton*>(view) != NULL
+			|| dynamic_cast<TableView*>(view) != NULL) {
+			// Only cancel controls with a pending click and an outside-release path.
+			view->MouseUp(BPoint(view->Bounds().left - 1, view->Bounds().top - 1));
+		}
+		ActionSheet* sheet = new ActionSheet(view->Window(), fTitle.String());
+		sheet->SetTarget(fTarget.IsValid() ? fTarget : BMessenger(view->Window()));
+		for (size_t i = 0; i < fActions.size(); i++) {
+			BMessage event(fActions[i].message);
+			event.SetInt32("index", index);
+			sheet->AddAction(fActions[i].label.String(), event, fActions[i].style);
+		}
+		sheet->OpenFrom(view);
+		return B_SKIP_MESSAGE;
+	}
+
+private:
+	static const BMessage& _Trigger()
+	{
+		static const BMessage trigger('mVcm');
+		return trigger;
+	}
+
+	struct Action {
+		BString label;
+		BMessage message;
+		ActionStyle style;
+	};
+
+	BString fTitle;
+	BMessenger fTarget;
+	std::vector<Action> fActions;
+};
+
+
+// A non-blocking modal drawer. The grip is a full touch target. Drag it,
+// tap it, or use Space/Enter to switch between the two heights.
+class BottomSheet : public BWindow {
+public:
+	BottomSheet(BWindow* owner, const char* title, BView* content)
+		:
+		BWindow(owner->Frame(), title, B_NO_BORDER_WINDOW_LOOK,
+			owner->Feel() == B_MODAL_APP_WINDOW_FEEL ? B_MODAL_APP_WINDOW_FEEL
+				: B_MODAL_SUBSET_WINDOW_FEEL, B_NOT_MOVABLE | B_NOT_RESIZABLE
+				| B_ASYNCHRONOUS_CONTROLS | B_CLOSE_ON_ESCAPE),
+		fOwner(owner),
+		fArea(owner->Frame())
+	{
+		if (Feel() == B_MODAL_SUBSET_WINDOW_FEEL)
+			AddToSubset(owner);
+		Grip* grip = new Grip(this, title);
+		BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
+			.AddGroup(B_HORIZONTAL, Metrics::Space())
+				.SetInsets(Metrics::Space(), 0)
+				.Add(grip, 1)
+				.Add(new MetalButton("close", NULL, new BMessage(B_QUIT_REQUESTED),
+					B_PLAIN_BUTTON, B_GLYPH_CLOSE))
+			.End()
+			.Add(new ScrollView("sheet content", content), 1);
+		grip->MakeFocus(true);
+	}
+
+	void Open(bool expanded = false)
+	{
+		fExpanded = expanded;
+		_Place(_Height());
+		fFollow.Start(this, 'mVbf', 150000);
+		Show();
+	}
+
+	void SetExpanded(bool expanded)
+	{
+		fExpanded = expanded;
+		fMotion.Stop();
+		if (ReduceMotion()) {
+			_Place(_Height());
+			return;
+		}
+		fFrom = Bounds().Height();
+		fStart = system_time();
+		fMotion.Start(this, 'mVbs');
+		if (!fMotion.IsRunning())
+			_Place(_Height());
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		switch (message->what) {
+			case 'mVbs':
+			{
+				if (!fMotion.IsRunning())
+					return;
+				float t = (system_time() - fStart) / (float)Motion::Settle;
+				_Place(fFrom + (_Height() - fFrom) * Detail::EaseOut(t));
+				if (t >= 1)
+					fMotion.Stop();
+				return;
+			}
+			case 'mVbf':
+			{
+				BMessage get(B_GET_PROPERTY);
+				get.AddSpecifier("Frame");
+				if (!fOwner.IsValid())
+					PostMessage(B_QUIT_REQUESTED);
+				else
+					fOwner.SendMessage(&get, this, 0);
+				return;
+			}
+			case B_REPLY:
+			{
+				BRect frame;
+				if (message->FindRect("result", &frame) == B_OK
+					&& frame.IsValid() && frame != fArea) {
+					fArea = frame;
+					_Place(_Height());
+					return;
+				}
+				break;
+			}
+			case B_MOBILE_NAVIGATE_BACK:
+			case B_MOBILE_WINDOW_QUERY:
+			{
+				BMessage reply(B_REPLY);
+				reply.SetBool("primary", false);
+				reply.SetBool("modal", true);
+				reply.SetBool("handled", true);
+				message->SendReply(&reply);
+				if (message->what == B_MOBILE_NAVIGATE_BACK)
+					PostMessage(B_QUIT_REQUESTED);
+				return;
+			}
+		}
+		BWindow::MessageReceived(message);
+	}
+
+private:
+	class Grip : public MetalButton {
+	public:
+		Grip(BottomSheet* sheet, const char* title)
+			:
+			MetalButton("grip", title, NULL, B_PLAIN_BUTTON),
+			fSheet(sheet)
+		{
+			SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, TargetSize()));
+		}
+
+		virtual void AttachedToWindow()
+		{
+			MetalButton::AttachedToWindow();
+			SetDirectTouch(this);
+		}
+
+		virtual void Draw(BRect update)
+		{
+			BRect bounds = Bounds();
+			FillBarBehind(this, update);
+			float x = floorf(bounds.Width() / 2);
+			float r = Metrics::Space(3);
+			SetHighColor(fTracking || Detail::Focused(this)
+				? CurrentSkin().displayActive : CurrentSkin().controlBorder);
+			FillRoundRect(BRect(x - r, 4, x + r, 8), 2, 2);
+			BFont font = Metrics::Font(Metrics::Section);
+			SetFont(&font);
+			bounds.top += 10;
+			DrawCentered(this, Label(), bounds, ui_color(B_PANEL_TEXT_COLOR),
+				CurrentSkin().controlEmboss);
+		}
+
+		// Modal windows receive pixel deltas on shells that route direct
+		// touch only to a primary window. Ignore inertia after lift.
+		virtual void MessageReceived(BMessage* event)
+		{
+			float delta;
+			if (event->what != B_MOUSE_WHEEL_CHANGED
+				|| event->FindFloat("be:wheel_pixel_delta_y", &delta) != B_OK)
+				return MetalButton::MessageReceived(event);
+			int32 phase = event->GetInt32("be:wheel_phase", 0);
+			bool glide = event->GetBool("be:wheel_momentum", false);
+			if (phase == Detail::kWheelPhaseBegan) {
+				fSheet->fMotion.Stop();
+				fInitial = fSheet->Bounds().Height();
+				fWheel = 0;
+				fTracking = true;
+			}
+			if (!fTracking)
+				return;
+			if (!glide) {
+				fWheel += delta;
+				fSheet->_Place(fInitial + fWheel);
+			}
+			if (phase == Detail::kWheelPhaseEnded || glide)
+				_Settle(-fWheel);
+		}
+
+		virtual status_t Invoke(BMessage* = NULL)
+		{
+			fSheet->SetExpanded(!fSheet->fExpanded);
+			return B_OK;
+		}
+
+		virtual void MouseDown(BPoint point)
+		{
+			fSheet->fMotion.Stop();
+			fStart = ConvertToScreen(point).y;
+			fInitial = fSheet->Bounds().Height();
+			fTracking = true;
+			SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS | B_NO_POINTER_HISTORY);
+			Invalidate();
+		}
+
+		virtual void MouseMoved(BPoint point, uint32, const BMessage*)
+		{
+			if (fTracking)
+				fSheet->_Place(fInitial + fStart - ConvertToScreen(point).y);
+		}
+
+		virtual void MouseUp(BPoint point)
+		{
+			if (!fTracking)
+				return;
+			_Settle(ConvertToScreen(point).y - fStart);
+		}
+
+		void _Settle(float dy)
+		{
+			fTracking = false;
+			Invalidate();
+			if (fabsf(dy) < Metrics::Space())
+				Invoke();
+			else if (fInitial - dy < fSheet->fArea.Height() * 0.25f)
+				fSheet->PostMessage(B_QUIT_REQUESTED);
+			else
+				fSheet->SetExpanded(fInitial - dy > fSheet->fArea.Height() * 0.65f);
+		}
+
+	private:
+		BottomSheet* fSheet;
+		bool fTracking = false;
+		float fStart = 0, fInitial = 0, fWheel = 0;
+	};
+
+	float _Height() const { return fArea.Height() * (fExpanded ? 0.90f : 0.40f); }
+
+	void _Place(float height)
+	{
+		float width = fminf(fArea.Width(), TargetSize() * 14);
+		height = roundf(fminf(fArea.Height() * 0.90f, fmaxf(TargetSize() * 2, height)));
+		ResizeTo(width, height);
+		MoveTo(fArea.left + floorf((fArea.Width() - width) / 2),
+			fArea.bottom - Bounds().Height());
+	}
+
+	BMessenger fOwner;
+	BRect fArea;
+	bool fExpanded = false;
+	Detail::Ticker fMotion, fFollow;
+	float fFrom = 0;
+	bigtime_t fStart = 0;
+};
+
+
 // #pragma mark - Accessibility (version 5)
 
 // The kit's controls publish what they are to assistive technologies (the
@@ -15807,10 +17406,10 @@ public:
 		if (fParent == NULL || fClose)
 			return false;
 		AccessibleChoice item = _Item();
-		if (item.maximum <= 0)
+		if (item.maximum <= item.minimum)
 			return false;
 		value = item.current;
-		minimum = 0;
+		minimum = item.minimum;
 		maximum = item.maximum;
 		return true;
 	}
@@ -17713,8 +19312,8 @@ private:
 inline BScrollView*
 Scrolled(const char* name, BView* content, bool horizontal = true)
 {
-	return new BScrollView(name, new ScrollPane("pane", content), 0,
-		horizontal, true, B_NO_BORDER);
+	return new BMobileKit::Detail::AdaptiveScroll(name, new ScrollPane("pane", content),
+		horizontal);
 }
 
 
