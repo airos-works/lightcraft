@@ -1347,6 +1347,47 @@ Mirrored(Glyph glyph)
 	}
 }
 
+// Keep key gaps and the space bar on the pixel grid at toolbar sizes.
+// The keys are holes in a single silhouette, including on gradient fills.
+inline void
+KeyboardShape(BShape& shape, BRect rect)
+{
+	float size = fminf(rect.Width(), rect.Height());
+	float pitch = size < 17 ? floorf(size / 4) : roundf(size / 6);
+	float key = floorf(pitch * 0.6f);
+	float gap = pitch - key;
+	int columns = size >= 17 ? 5 : 3;
+	float width = pitch * columns + gap;
+	float height = pitch * 3 + gap;
+	float x = roundf((rect.left + rect.right + 1 - width) / 2);
+	float y = roundf((rect.top + rect.bottom + 1 - height) / 2);
+	shape.MoveTo(BPoint(x + gap, y));
+	shape.LineTo(BPoint(x + width - gap, y));
+	shape.LineTo(BPoint(x + width, y + gap));
+	shape.LineTo(BPoint(x + width, y + height - gap));
+	shape.LineTo(BPoint(x + width - gap, y + height));
+	shape.LineTo(BPoint(x + gap, y + height));
+	shape.LineTo(BPoint(x, y + height - gap));
+	shape.LineTo(BPoint(x, y + gap));
+	shape.Close();
+	auto cutKey = [&](float left, float top, float right) {
+		shape.MoveTo(BPoint(left, top));
+		shape.LineTo(BPoint(left, top + key));
+		shape.LineTo(BPoint(right, top + key));
+		shape.LineTo(BPoint(right, top));
+		shape.Close();
+	};
+	for (int row = 0; row < 2; row++) {
+		for (int col = 0; col < columns; col++) {
+			float left = x + gap + col * pitch;
+			cutKey(left, y + gap + row * pitch, left + key);
+		}
+	}
+	float inset = columns == 5 ? pitch + gap : 2 * gap;
+	cutKey(x + inset, y + gap + 2 * pitch, x + width - inset);
+}
+
+
 // Material Design Icons 7.4.47 by Pictogrammers and contributors.
 // https://github.com/Templarian/MaterialDesign-SVG/tree/v7.4.47
 // Outlines adapted to BShape under the Apache License, Version 2.0
@@ -1821,6 +1862,10 @@ PaintGlyph(BView* view, Glyph glyph, BRect rect, rgb_color color,
 	};
 
 	BShape shape;
+	if (glyph == B_GLYPH_KEYBOARD && size >= 8) {
+		KeyboardShape(shape, rect);
+		path = end;
+	}
 	while (path < end) {
 		switch (*path++) {
 			case 'M':
@@ -2371,6 +2416,21 @@ FillBarBehind(BView* view, BRect update)
 }
 
 
+namespace Detail {
+
+inline void
+DrawFocus(BView* view, BRect rect, float radius, float outset)
+{
+	view->PushState();
+	view->SetHighColor(CurrentSkin().displayActive);
+	view->FillRoundRect(rect.InsetByCopy(-outset, -outset), radius + outset,
+		radius + outset);
+	view->PopState();
+}
+
+} // namespace Detail
+
+
 // A thin outline around a softly shaded face. Return the inside for fills.
 inline BRect
 DrawPlate(BView* view, BRect rect, float radius, rgb_color top,
@@ -2550,6 +2610,8 @@ public:
 			return;
 		BRect plate = VisibleRect(Bounds());
 		float radius = ceilf(plate.Height() * 0.32f);
+		if (IsEnabled() && IsFocus() && Window() != NULL && Window()->IsActive())
+			Detail::DrawFocus(this, plate, radius, 1);
 		BRect face = DrawPlate(this, plate, radius, skin.controlTop,
 			skin.controlBottom);
 		BFont font(be_bold_font);
@@ -2616,10 +2678,6 @@ public:
 			DrawBadge(this, fSegments[i].badge.String(),
 				BPoint(Detail::LayoutX(segment, segment.right
 					- be_plain_font->Size() * 0.6f), plate.top));
-		}
-		if (IsFocus() && Window() != NULL && Window()->IsActive()) {
-			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
-			StrokeRoundRect(plate.InsetByCopy(-1, -1), radius + 1, radius + 1);
 		}
 	}
 
@@ -3030,7 +3088,7 @@ public:
 				- be_plain_font->Size() * 0.6f, plate.top));
 		}
 		if (IsFocus() && Window() != NULL && Window()->IsActive()) {
-			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
+			SetHighColor(fProminent ? text : skin.displayActive);
 			StrokeLine(BPoint(plate.left + 4, plate.bottom - 3),
 				BPoint(plate.right - 4, plate.bottom - 3));
 		}
@@ -3605,6 +3663,23 @@ private:
 
 namespace Detail {
 
+// Integral insets keep all three circles concentric, even on odd diameters.
+inline void
+DrawThumb(BView* view, BRect circle)
+{
+	const Skin& skin = CurrentSkin();
+	view->SetHighColor(skin.knobBorder);
+	view->FillEllipse(circle);
+	BGradientLinear gradient(circle.LeftTop(), circle.LeftBottom());
+	gradient.AddColor(skin.knobTop, 0);
+	gradient.AddColor(skin.knobBottom, 255);
+	view->FillEllipse(circle.InsetByCopy(1, 1), gradient);
+	float inset = roundf((circle.Width() + 1) / 4);
+	view->SetHighColor(MixColors(skin.knobBottom, skin.knobBorder, 0.6f));
+	view->StrokeEllipse(circle.InsetByCopy(inset, inset));
+}
+
+
 // The groove, its filled part and the thumb of the kit's sliders.
 inline void
 DrawLevel(BView* view, BRect track, float fraction, bool enabled,
@@ -3612,12 +3687,11 @@ DrawLevel(BView* view, BRect track, float fraction, bool enabled,
 {
 	const Skin& skin = CurrentSkin();
 	float middle = floorf((track.top + track.bottom) / 2);
-	float thickness = fmaxf(5.0f, roundf(be_plain_font->Size() * 0.5f));
-	BRect groove(track.left, middle - thickness / 2, track.right,
-		middle + thickness / 2);
+	float radius = fmaxf(2, roundf(be_plain_font->Size() / 4));
+	BRect groove(track.left, middle - radius, track.right, middle + radius);
 	fraction = fmaxf(0.0f, fminf(1.0f, fraction));
 	float x = roundf(track.left + fraction * track.Width());
-	BRect face = DrawPlate(view, groove, thickness / 2, skin.trackTop,
+	BRect face = DrawPlate(view, groove, radius, skin.trackTop,
 		skin.trackBottom);
 	if (x > face.left) {
 		view->PushState();
@@ -3630,33 +3704,26 @@ DrawLevel(BView* view, BRect track, float fraction, bool enabled,
 	}
 	float knob = floorf(ControlHeight() * 0.36f);
 	BRect circle(x - knob, middle - knob, x + knob, middle + knob);
+	if (focused && enabled) {
+		view->SetHighColor(skin.displayActive);
+		view->FillEllipse(circle.InsetByCopy(-2, -2));
+	}
+	if (enabled) {
+		DrawThumb(view, circle);
+		return;
+	}
+
+	// Fade the artwork only. The track can sit on a gradient or a form.
 	view->PushState();
 	view->SetDrawingMode(B_OP_ALPHA);
-	view->SetHighColor(0, 0, 0, 70);
-	view->FillEllipse(circle.OffsetByCopy(0, 1.5f));
-	view->PopState();
-	view->SetHighColor(skin.knobBorder);
+	rgb_color panel = ui_color(B_PANEL_BACKGROUND_COLOR);
+	panel.alpha = 120;
+	view->SetHighColor(panel);
+	view->FillRoundRect(groove, radius, radius);
+	DrawThumb(view, circle);
+	view->SetHighColor(panel);
 	view->FillEllipse(circle);
-	BGradientLinear gradient(circle.LeftTop(), circle.LeftBottom());
-	gradient.AddColor(skin.knobTop, 0);
-	gradient.AddColor(skin.knobBottom, 255);
-	view->FillEllipse(circle.InsetByCopy(1, 1), gradient);
-	view->SetHighColor(MixColors(skin.knobBottom, skin.knobBorder, 0.6f));
-	view->StrokeEllipse(circle.InsetByCopy(knob * 0.5f, knob * 0.5f));
-	if (!enabled) {
-		view->PushState();
-		view->SetDrawingMode(B_OP_ALPHA);
-		rgb_color panel = ui_color(B_PANEL_BACKGROUND_COLOR);
-		panel.alpha = 120;
-		view->SetHighColor(panel);
-		view->FillRect(BRect(track.left - knob - 1, circle.top - 1,
-			track.right + knob + 1, circle.bottom + 2));
-		view->PopState();
-	}
-	if (focused) {
-		view->SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
-		view->StrokeEllipse(circle.InsetByCopy(-1, -1));
-	}
+	view->PopState();
 }
 
 } // namespace Detail
@@ -4706,7 +4773,7 @@ DrawSwitch(BView* view, BRect track, float position, bool enabled,
 	view->SetHighColor(skin.controlBorder);
 	view->FillRoundRect(track, radius, radius);
 	BRect inside = track.InsetByCopy(1, 1);
-	float knobLeft = track.left + position * (track.Width() + 1 - height);
+	float knobLeft = roundf(track.left + position * (track.Width() + 1 - height));
 	BRect knob(knobLeft, track.top, knobLeft + height - 1, track.bottom);
 	float middle = (knob.left + knob.right) / 2;
 	// the active and inactive parts meet under the thumb
@@ -4732,14 +4799,7 @@ DrawSwitch(BView* view, BRect track, float position, bool enabled,
 		DrawCentered(view, offLabel, label, skin.controlText, skin.controlEmboss);
 	}
 	view->ConstrainClippingRegion(NULL);
-	knob.InsetBy(1, 1);
-	view->SetHighColor(skin.knobBorder);
-	view->FillEllipse(knob);
-	FillGradient(view, knob.InsetByCopy(1, 1), skin.knobTop, skin.knobBottom,
-		radius - 2);
-	BRect grip = knob.InsetByCopy(height * 0.23f, height * 0.23f);
-	view->SetHighColor(MixColors(skin.knobBottom, skin.knobBorder, 0.6f));
-	view->StrokeEllipse(grip);
+	DrawThumb(view, knob.InsetByCopy(1, 1));
 	if (!enabled) {
 		view->SetHighColor(ui_color(B_PANEL_BACKGROUND_COLOR));
 		view->SetHighColor(view->HighColor().red, view->HighColor().green,
@@ -7091,14 +7151,9 @@ DrawDialogButton(BView* view, BRect rect, ActionStyle style, bool preferred,
 		bottom = MixColors(bottom, skin.stage, 0.08f);
 	}
 	float radius = ceilf(be_plain_font->Size() * 0.9f);
+	if (focused)
+		DrawFocus(view, rect, radius, 2);
 	DrawPlate(view, rect, radius, top, bottom);
-	if (focused) {
-		view->PushState();
-		view->SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
-		view->SetPenSize(2);
-		view->StrokeRoundRect(rect.InsetByCopy(-2, -2), radius + 2, radius + 2);
-		view->PopState();
-	}
 	return ink;
 }
 
@@ -7832,15 +7887,12 @@ public:
 		rgb_color top = CurrentSkin().selectedTop;
 		rgb_color bottom = CurrentSkin().selectedBottom;
 		Detail::TintColors(top, bottom);
+		if (IsEnabled() && IsFocus() && Window() != NULL && Window()->IsActive())
+			Detail::DrawFocus(this, track, (track.Height() + 1) / 2, 2);
 		Detail::DrawSwitch(this, track, fPosition, IsEnabled(),
 			fCustomLabels ? fOnLabel.String() : Detail::KitString("ON"),
 			fCustomLabels ? fOffLabel.String() : Detail::KitString("OFF"),
 			top, bottom);
-		if (IsFocus() && Window() != NULL && Window()->IsActive()) {
-			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
-			float radius = (track.Height() + 1) / 2 + 2;
-			StrokeRoundRect(track.InsetByCopy(-2, -2), radius, radius);
-		}
 	}
 
 	virtual void MouseDown(BPoint where)
@@ -8370,6 +8422,8 @@ public:
 		FillBarBehind(this, update);
 		BRect plate = VisibleRect(Bounds());
 		float radius = ceilf(plate.Height() * 0.32f);
+		if (IsEnabled() && IsFocus() && Window() != NULL && Window()->IsActive())
+			Detail::DrawFocus(this, plate, radius, 1);
 		BRect face = DrawPlate(this, plate, radius, skin.controlTop,
 			skin.controlBottom);
 		float middle = floorf((face.left + face.right) / 2);
@@ -8398,10 +8452,6 @@ public:
 		}
 		SetHighColor(skin.controlBorder);
 		StrokeLine(BPoint(middle, plate.top), BPoint(middle, plate.bottom));
-		if (IsFocus() && Window() != NULL && Window()->IsActive()) {
-			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
-			StrokeRoundRect(plate.InsetByCopy(-1, -1), radius + 1, radius + 1);
-		}
 	}
 
 	virtual void MouseDown(BPoint where)
@@ -9516,16 +9566,6 @@ public:
 			BRect wheel = _WheelFrame(i);
 			_DrawWheel(i, wheel, middle, rowHeight);
 		}
-		BRect band(bounds.left + frame, middle - rowHeight / 2,
-			bounds.right - frame, middle + rowHeight / 2);
-		if (IsFocus() && Window() != NULL && Window()->IsActive()
-			&& _Valid(fFocusComponent)) {
-			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
-			BRect wheel = _WheelFrame(fFocusComponent);
-			float corner = ceilf(rowHeight * 0.22f) - 1;
-			StrokeRoundRect(BRect(wheel.left + 1, band.top + 1, wheel.right - 1,
-				band.bottom - 1), corner, corner);
-		}
 	}
 
 	virtual void MouseDown(BPoint where)
@@ -9536,7 +9576,10 @@ public:
 		int32 component = _ComponentAt(where);
 		if (component < 0)
 			return;
-		fFocusComponent = component;
+		if (fFocusComponent != component) {
+			fFocusComponent = component;
+			Invalidate();
+		}
 		fMouseComponent = component;
 		fMouseStart = where;
 		fMouseOffset = fComponents[component].offset;
@@ -9763,10 +9806,15 @@ private:
 		float corner = ceilf(rowHeight * 0.22f);
 		rgb_color accent = skin.displayActive;
 		CurrentTint(&accent);
-		SetHighColor(accent);
+		bool focused = index == fFocusComponent && IsEnabled() && IsFocus()
+			&& Window() != NULL && Window()->IsActive();
+		float inset = focused ? 2 : 1;
+		SetHighColor(focused ? accent : MixColors(skin.pageBottom, accent, 0.5f));
 		FillRoundRect(selection, corner, corner);
-		SetHighColor(MixColors(skin.fieldBackground, accent, 0.08f));
-		FillRoundRect(selection.InsetByCopy(1, 1), corner - 1, corner - 1);
+		SetHighColor(MixColors(skin.fieldBackground, accent,
+			focused ? 0.14f : 0.06f));
+		FillRoundRect(selection.InsetByCopy(inset, inset), corner - inset,
+			corner - inset);
 
 		PushState();
 		BRegion clip(wheel);
@@ -10369,7 +10417,6 @@ public:
 		BRect bounds = Bounds();
 		rgb_color panel = ui_color(B_PANEL_BACKGROUND_COLOR);
 		rgb_color text = ui_color(B_PANEL_TEXT_COLOR);
-		bool dark = panel.IsDark();
 		SetHighColor(panel);
 		FillRect(update);
 		float size = be_plain_font->Size();
@@ -10441,9 +10488,15 @@ public:
 				rgb_color top = CurrentSkin().fillTop;
 				rgb_color bottom = CurrentSkin().fillBottom;
 				Detail::TintColors(top, bottom);
+				if (IsFocus() && Window() != NULL && Window()->IsActive()) {
+					SetHighColor(text);
+					FillEllipse(center, radius + 2, radius + 2);
+					SetHighColor(panel);
+					FillEllipse(center, radius + 1, radius + 1);
+				}
 				SetHighColor(bottom);
 				FillEllipse(center, radius, radius);
-				color = Detail::MakeColor(255, 255, 255);
+				color = Detail::ActiveText();
 			} else if (isToday) {
 				SetHighColor(Detail::MakeColor(220, 50, 40));
 				SetPenSize(fmaxf(1.0f, roundf(size * 0.12f)));
@@ -10462,18 +10515,10 @@ public:
 				Detail::MakeColor(0, 0, 0, 0));
 			if (std::find(fMarked.begin(), fMarked.end(), _Key(date))
 					!= fMarked.end()) {
-				SetHighColor(selected ? Detail::MakeColor(255, 255, 255)
-					: dark ? Detail::MakeColor(150, 170, 200)
-						: Detail::MakeColor(110, 120, 140));
+				SetHighColor(selected ? color : CurrentSkin().displaySecondary);
 				FillEllipse(BPoint(center.x, center.y + radius * 0.72f),
 					size * 0.16f, size * 0.16f);
 			}
-		}
-		if (IsFocus() && Window() != NULL && Window()->IsActive()) {
-			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
-			int32 index = _IndexOf(fSelected);
-			if (index >= 0)
-				StrokeRect(_Cell(index, cellWidth, cellHeight, header));
 		}
 	}
 
@@ -10600,15 +10645,6 @@ private:
 		BDate date = fShown;
 		date.AddDays(index - _LeadingDays());
 		return date;
-	}
-
-	int32 _IndexOf(const BDate& date) const
-	{
-		for (int32 index = 0; index < 42; index++) {
-			if (_DateOfIndex(index) == date)
-				return index;
-		}
-		return -1;
 	}
 
 	void _Turn(int32 months)
@@ -11575,7 +11611,7 @@ public:
 		}
 		if (IsFocus() && Window() != NULL && Window()->IsActive()
 			&& fFocus < (int32)fFrames.size()) {
-			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
+			SetHighColor(CurrentSkin().displayActive);
 			StrokeRect(fFrames[fFocus].InsetByCopy(-2, -2));
 		}
 	}
@@ -12747,6 +12783,11 @@ public:
 			BRect face = cell.InsetByCopy(4, 4);
 			if (selected || i == fPressed) {
 				float r = face.Height() / 2;
+				if (selected && IsEnabled() && IsFocus() && Window() != NULL
+					&& Window()->IsActive()) {
+					SetHighColor(Detail::ActiveText());
+					FillRoundRect(face.InsetByCopy(-2, -2), r + 2, r + 2);
+				}
 				rgb_color color = selected ? bottom : skin.stage;
 				if (i == fPressed)
 					color = MixColors(color, skin.stage, 0.3f);
@@ -12776,11 +12817,6 @@ public:
 			if (!item.badge.IsEmpty())
 				DrawBadge(this, item.badge.String(), BPoint(box.right + glyph
 					* 0.35f, box.top + 1));
-		}
-		if (IsFocus() && Window() != NULL && Window()->IsActive()
-			&& _Valid(Value())) {
-			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
-			StrokeRect(_ItemRect(Value()).InsetByCopy(1, 1));
 		}
 	}
 
@@ -13666,9 +13702,7 @@ public:
 			FillRoundRect(field.InsetByCopy(1, 1), fmaxf(0.0f, radius - 1),
 				fmaxf(0.0f, radius - 1));
 		}
-		rgb_color secondary = MixColors(fieldColor, text, 0.5f);
-		if (!IsEnabled())
-			text = secondary;
+		rgb_color secondary = MixColors(fieldColor, text, IsEnabled() ? 0.62f : 0.4f);
 		if (fGlyph != B_GLYPH_NONE)
 			DrawGlyph(this, fGlyph, _GlyphRect(), secondary);
 		if (_ShowsClear()) {
@@ -13734,7 +13768,7 @@ private:
 				font_height height;
 				be_plain_font->GetHeight(&height);
 				rgb_color placeholder = MixColors(ViewColor(),
-					ui_color(B_DOCUMENT_TEXT_COLOR), 0.45f);
+					ui_color(B_DOCUMENT_TEXT_COLOR), 0.62f);
 				SetHighColor(placeholder);
 				SetLowColor(ViewColor());
 				BString shown(fOwner->fPlaceholder);
@@ -13992,7 +14026,7 @@ private:
 				font_height height;
 				be_plain_font->GetHeight(&height);
 				SetHighColor(MixColors(ViewColor(),
-					ui_color(B_DOCUMENT_TEXT_COLOR), 0.45f));
+					ui_color(B_DOCUMENT_TEXT_COLOR), 0.62f));
 				DrawString(fOwner->fPlaceholder.String(),
 					BPoint(TextRect().left + 1, TextRect().top
 						+ ceilf(height.ascent)));
