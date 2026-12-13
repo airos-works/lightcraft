@@ -1,13 +1,15 @@
 # air/OS Mobile Kit
 
-`MobileKit.h` is Mobile Kit version 3 from the air/OS Haiku fork, under the
-MIT license (see the header). A pinned copy lets the host build with Haiku
-SDKs that predate Mobile Kit; the kit is header-only.
+`MobileKit.h` is an unmodified copy of [Mobile Kit version 5](https://github.com/airos-works/haiku/blob/decfedcd3869a716ccfecb449a1529575c7d7696/headers/os/MobileKit.h)
+from the air/OS Haiku fork. Pinning the header keeps the native controls
+consistent across SDKs, including those that predate Mobile Kit.
 
-[Upstream header at fd6760e](https://github.com/airos-works/haiku/blob/fd6760ec84510e306821b638fffeb90de5fc1ca6/headers/os/MobileKit.h):
-the window skin is kept in a Haiku TLS slot (`tls_allocate`), not a
-`thread_local`. runtime_loader has no static TLS block, and in a Rust PIE a
-`thread_local` became a `TPOFF64` relocation (the app fails to load) or an
-`%fs:-4` local-exec access (memory below the TLS slot array is overwritten).
-Check a build with `readelf -rW BIN | grep TPOFF64` and
-`objdump -d BIN | grep '%fs:'`.
+Mobile Kit adapts outlines from [Material Design Icons 7.4.47](https://github.com/Templarian/MaterialDesign-SVG/tree/v7.4.47)
+by Pictogrammers and contributors to Haiku BShape paths. The
+outlines are licensed under Apache 2.0. The rest of the header is
+distributed under the MIT license.
+
+Keep the upstream use of a Haiku TLS slot in `Detail::ThreadSkin()`.
+Static thread-local storage can produce relocations that Haiku's loader
+cannot resolve in a Rust executable. Check x86_64 builds with
+`readelf -rW BIN | grep TPOFF64` and `objdump -d BIN | grep '%fs:'`.

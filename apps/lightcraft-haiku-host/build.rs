@@ -3,6 +3,7 @@
 //! binding crate.
 
 fn main() {
+    println!("cargo:rerun-if-changed=native/mobile-kit/MobileKit.h");
     println!("cargo:rerun-if-changed=native/host.cpp");
     println!("cargo:rerun-if-changed=native/print.cpp");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("haiku") {
