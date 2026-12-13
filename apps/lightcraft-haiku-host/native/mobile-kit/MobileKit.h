@@ -11699,7 +11699,16 @@ protected:
 			BRect crop(0, 0, width - 1, height - 1);
 			crop.OffsetTo(floorf((source.Width() + 1 - width) / 2),
 				floorf((source.Height() + 1 - height) / 2));
+			// An RGB bitmap's unused byte need not contain valid alpha.
+			bool alpha = item->picture->ColorSpace() == B_RGBA32;
+			if (alpha) {
+				PushState();
+				SetDrawingMode(B_OP_ALPHA);
+				SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
+			}
 			DrawBitmap(item->picture, crop, art, B_FILTER_BITMAP_BILINEAR);
+			if (alpha)
+				PopState();
 		} else {
 			FillGradient(this, art, MixColors(panel, text, 0.08f),
 				MixColors(panel, text, 0.16f), size * 0.8f);
@@ -11716,7 +11725,10 @@ protected:
 			PushState();
 			SetDrawingMode(B_OP_ALPHA);
 			SetHighColor(0, 0, 0, 80);
-			FillRect(art);
+			if (item->picture != NULL)
+				FillRect(art);
+			else
+				FillRoundRect(art, size * 0.8f, size * 0.8f);
 			PopState();
 		}
 		if (!fPictureOnly) {
@@ -11742,8 +11754,12 @@ protected:
 					y + size * 1.25f));
 			}
 		}
-		if (!item->badge.IsEmpty())
-			DrawBadge(this, item->badge.String(), art.RightTop());
+		if (!item->badge.IsEmpty()) {
+			// DrawBadge overhangs its anchor. Keep it inside the tile clip.
+			float inset = ceilf(size * 0.6f);
+			DrawBadge(this, item->badge.String(),
+				BPoint(art.right - inset, art.top + inset));
+		}
 		if (fEditing) {
 			// a check circle in the corner
 			float radius = ceilf(size * 0.9f);
