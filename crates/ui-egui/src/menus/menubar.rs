@@ -493,7 +493,7 @@ pub(crate) fn selection_deleted(app: &LightcraftApp) -> bool {
 fn host_supports(app: &LightcraftApp, id: &str) -> bool {
     match id {
         // Nightly is updated by the ArtCraft Launcher: the Help item would query the stable feed.
-        "app.checkForUpdates" => !crate::channel::is_nightly(),
+        "app.checkForUpdates" => !cfg!(target_os = "haiku") && !crate::channel::is_nightly(),
         "app.newLibrary" | "app.openLibrary" => app.services.picker.is_some() || app.services.pick_folder.is_some(),
         "file.importLightroom" => app.services.picker.is_some() || app.services.pick_lightroom_catalog.is_some(),
         "file.backupLibrary" => app.services.backup_library.is_some(),
@@ -504,8 +504,6 @@ fn host_supports(app: &LightcraftApp, id: &str) -> bool {
         "album.removePhotos" => in_normal_album(app) && !selection_deleted(app),
         // only where the trash is on screen
         "library.emptyRecentlyDeleted" => app.session.source == lightcraft_engine::LibrarySource::RecentlyDeleted,
-        // air/OS updates the package (SoftwareUpdater), not upstream's downloads
-        "app.checkForUpdates" => !cfg!(target_os = "haiku"),
         _ => true,
     }
 }

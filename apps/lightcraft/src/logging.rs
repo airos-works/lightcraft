@@ -355,4 +355,5 @@ pub fn record_panics(logger: &'static AppLogger) {
 }
 
 #[cfg(test)]
+#[cfg_attr(target_os = "haiku", path = "logging/tests.rs")]
 mod tests;
