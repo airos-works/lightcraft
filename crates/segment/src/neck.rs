@@ -8,11 +8,8 @@
 use candle_core::{Module, Tensor};
 use candle_nn::{Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig, VarBuilder};
 
-use crate::Result;
 use crate::vit::HIDDEN;
-
-#[cfg(feature = "wgpu")]
-mod gpu;
+use crate::{Result, cpu};
 
 pub const FPN: usize = 256;
 
@@ -33,9 +30,6 @@ struct Level {
 
 pub struct Neck {
     levels: Vec<Level>,
-    /// The levels on the GPU (feature `wgpu`), when attached.
-    #[cfg(feature = "wgpu")]
-    gpu: Option<lightcraft_gpu::sam::Neck>,
 }
 
 impl Neck {
@@ -63,23 +57,18 @@ impl Neck {
                 proj2: candle_nn::conv2d(FPN, FPN, 3, Conv2dConfig { padding: 1, ..Default::default() }, l.pp("proj2"))?,
             });
         }
-        Ok(Self {
-            levels,
-            #[cfg(feature = "wgpu")]
-            gpu: None,
-        })
+        Ok(Self { levels })
     }
 
     /// `x`: the backbone's `[1, 1024, 72, 72]`; `n`: how many levels (from the finest) to compute.
     pub fn forward(&self, x: &Tensor, n: usize) -> Result<Vec<Tensor>> {
-        #[cfg(feature = "wgpu")]
-        if let Some(levels) = self.forward_gpu(x, n) {
-            return Ok(levels);
-        }
         let mut out = Vec::with_capacity(n);
         for l in self.levels.iter().take(n) {
+            let cpu = x.device().is_cpu();
             let y = match &l.scale {
+                Scale::Up4(a, b) if cpu => cpu::upsample2(&cpu::upsample2(x, a, true)?, b, false)?,
                 Scale::Up4(a, b) => b.forward(&a.forward(x)?.gelu_erf()?)?,
+                Scale::Up2(a) if cpu => cpu::upsample2(x, a, false)?,
                 Scale::Up2(a) => a.forward(x)?,
                 Scale::Same => x.clone(),
                 Scale::Down2 => x.max_pool2d(2)?,

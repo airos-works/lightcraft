@@ -363,14 +363,14 @@ impl Shell {
             kind::OPEN_FILES | kind::DROPPED_FILES => {
                 let paths = text.lines().filter(|p| !p.is_empty()).map(str::to_owned).collect::<Vec<_>>();
                 let crate::desktop::LaunchArgs { files: paths, library, notices } = crate::desktop::launch_imports(&paths);
-                self.app.notices.extend(notices);
+                self.app.notices.extend(notices.into_iter().map(|text| Notice::new(notices::NOT_IMPORTED, text)));
                 if let Some(dir) = library {
                     let open = self.app.session.library.as_ref().is_some_and(|l| l.on_disk && l.dir == dir);
                     if !open
                         && let Err(e) =
                             lightcraft_ui_egui::dialogs::settings::open_library(&mut self.app, &serde_json::json!({ "path": dir.to_string_lossy() }))
                     {
-                        self.app.notices.push(e);
+                        self.app.notices.push(Notice::new(notices::LIBRARY_NOT_OPENED, e));
                     }
                 }
                 if let Some(problem) = self.app.library_problem.as_mut() {
@@ -378,7 +378,7 @@ impl Shell {
                 } else if !paths.is_empty()
                     && let Err(e) = lightcraft_ui_egui::import::start_paths(&mut self.app, paths)
                 {
-                    self.app.notices.push(e);
+                    self.app.notices.push(Notice::new(notices::NOT_IMPORTED, e));
                 }
                 host::window_command(WindowCommand::Activate);
             }
@@ -523,7 +523,7 @@ impl Shell {
         // a separate device and its own failure recovery.
         if let Some(fault) = self.gpu_health.as_ref().and_then(|h| h.fault()) {
             log::warn!(target: "lightcraft_haiku", "{fault}; switching native host to CPU");
-            self.app.notices.push(format!("{fault}. The window now renders on the CPU."));
+            self.app.notices.push(Notice::new(notices::GRAPHICS_PROBLEM, format!("{fault}. The window now renders on the CPU.")));
             self.window_recovery.record(&fault);
             self.window_lost = true;
             self.record_gpu_lost();
@@ -557,6 +557,7 @@ impl Shell {
         };
         let mut raw = raw;
         let ctx = self.ctx.clone();
+        self.app.drain_ui_completions(&ctx);
         self.app.raw_input_hook(&ctx, &mut raw);
         let t0 = Instant::now();
         let mut out = ctx.run_ui(raw, |ui| {
@@ -789,3 +790,6 @@ mod pacing_tests {
         assert_eq!(ms(frame_interval(Some("fast"), 120.0)), 8.33);
     }
 }
+
+#[cfg(target_os = "haiku")]
+use lightcraft_ui_egui::panels::notices::{self, Notice};
