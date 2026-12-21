@@ -111,19 +111,19 @@ impl Touch {
 
     /// Opens a native action sheet; its answer is [`Touch::take`]n by `tag`.
     pub fn open_sheet(&mut self, tag: u32, title: &str, items: &[SheetItem]) {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.waiting = Some((id, tag));
         #[cfg(target_os = "haiku")]
-        {
-            if !crate::host::action_sheet(id, title, &sheet_spec(items)) {
-                self.waiting = None;
-            }
-        }
+        self.request_sheet(tag, |id| crate::host::action_sheet(id, title, &sheet_spec(items)));
         #[cfg(not(target_os = "haiku"))]
         {
             let _ = (title, items);
+            self.request_sheet(tag, |_| true);
         }
+    }
+
+    fn request_sheet(&mut self, tag: u32, show: impl FnOnce(i32) -> bool) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.waiting = show(id).then_some((id, tag));
     }
 
     /// A sheet's answer from the host.
@@ -173,11 +173,17 @@ mod tests {
     #[test]
     fn answers_go_to_the_sheet_waiting_for_them() {
         let mut t = Touch { mobile: true, m: kit::Metrics::default(), ui_scale: 1.0, next_id: 7, waiting: None, answers: Vec::new() };
-        t.open_sheet(3, "", &[]);
+        // No host window is running in this test. Simulate the sheet being accepted.
+        t.request_sheet(3, |id| id == 7);
+        assert!(t.sheet_open());
         t.answer(99, 1);
         assert_eq!(t.take(3), None, "another sheet's answer is dropped");
         t.answer(7, 2);
         assert_eq!(t.take(3), Some(2));
         assert_eq!(t.take(3), None);
+        t.request_sheet(4, |_| false);
+        assert!(!t.sheet_open(), "a rejected sheet must not block the next one");
+        t.answer(8, 1);
+        assert_eq!(t.take(4), None);
     }
 }
