@@ -199,6 +199,7 @@ fn native_main() -> Result<(), String> {
                 ctx.set_embed_viewports(true);
                 let (session, mut problem) = open_session(in_memory, &launch, seed_demo && files.is_empty());
                 let mut app = LightcraftApp::new(session.with_default_sam3_model(), services::native(log_file.as_deref()));
+                app.try_install_framework(&ctx)?;
                 if let Some(ui) = prefs {
                     app.ui = ui;
                 }

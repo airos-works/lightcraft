@@ -557,6 +557,7 @@ impl Shell {
         };
         let mut raw = raw;
         let ctx = self.ctx.clone();
+        self.app.drain_ui_completions(&ctx);
         self.app.raw_input_hook(&ctx, &mut raw);
         let t0 = Instant::now();
         let mut out = ctx.run_ui(raw, |ui| {
