@@ -3,12 +3,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(not(target_os = "haiku"), allow(dead_code))]
 mod damage;
-mod texture_fit;
 mod displays;
 mod frame_cache;
 mod keys;
 mod print;
 mod raster;
+mod texture_fit;
 mod window_recovery;
 #[cfg(target_os = "haiku")]
 use lightcraft_haiku_host as host;
@@ -31,6 +31,17 @@ mod prefs;
 #[cfg(target_os = "haiku")]
 #[allow(dead_code)]
 mod window_gpu {
+    // Haiku keeps the window open and switches to CPU presentation in place.
+    pub(crate) fn relaunched_after_gpu_lost() -> bool {
+        false
+    }
+    pub(crate) fn relaunch_after_gpu_lost(_: Vec<std::ffi::OsString>, _: bool, _: impl FnOnce()) -> bool {
+        false
+    }
+    pub(crate) fn strip_relaunch_env(cmd: &mut std::process::Command) {
+        cmd.env_remove("LIGHTCRAFT_GPU_LOST_RESTART").env_remove("LIGHTCRAFT_WINDOW_RETRY").env_remove("LIGHTCRAFT_GPU_RELAUNCH_CPU_ONLY");
+    }
+
     pub(crate) struct Files;
     impl Files {
         pub(crate) fn new(_dir: Option<std::path::PathBuf>) -> Self {
@@ -156,7 +167,8 @@ fn native_main() -> Result<(), String> {
     let safe_start = force_cpu || (renderer == "auto" && gpu_crash.is_some());
     let gpu_on = !force_cpu && prefs.as_ref().is_none_or(|u| u.settings.gpu) && gpu_crash.is_none();
     lightcraft_engine::gpu::set_enabled(gpu_on);
-    let workers = worker_threads(std::env::var("LIGHTCRAFT_THREADS").ok().as_deref(), std::thread::available_parallelism().map_or(4, std::num::NonZero::get));
+    let workers =
+        worker_threads(std::env::var("LIGHTCRAFT_THREADS").ok().as_deref(), std::thread::available_parallelism().map_or(4, std::num::NonZero::get));
     log::info!(target: "lightcraft_haiku", "{workers} worker threads");
     if let Err(e) = rayon::ThreadPoolBuilder::new().num_threads(workers).build_global() {
         log::warn!("Worker pool: {e}");
@@ -196,8 +208,8 @@ fn native_main() -> Result<(), String> {
                 app.alt_asks_for_library = matches!(launch, Launch::Open { alt_asks: true, .. });
                 app.integrated_titlebar = false;
                 app.gpu_notice = true;
-                app.notices.extend(prefs_warning);
-                app.notices.extend(launch_notices);
+                app.notices.extend(prefs_warning.into_iter().map(|text| Notice::new(notices::SETTINGS_FILE_PROBLEM, text)));
+                app.notices.extend(launch_notices.into_iter().map(|text| Notice::new(notices::NOT_IMPORTED, text)));
                 if problem.is_none() && files.is_empty() {
                     lightcraft_ui_egui::panels::empty_library::open_on_empty_library(&mut app);
                 }
@@ -224,13 +236,13 @@ fn native_main() -> Result<(), String> {
                 }
                 if let Some(notice) = gpu_crash {
                     app.ui.settings.gpu = false;
-                    app.notices.push(notice);
+                    app.notices.push(Notice::new(notices::GRAPHICS_PROBLEM, notice));
                 }
                 if force_cpu {
                     app.ui.settings.gpu = false;
                 }
                 if let Some(reason) = previous_window_failure {
-                    app.notices.push(format!("The native GPU window failed last time ({reason}). This launch uses {}. To retry hardware, start with LIGHTCRAFT_RENDERER=vulkan.", if safe_start { "the CPU" } else { "the explicitly selected renderer" }));
+                    app.notices.push(Notice::new(notices::GRAPHICS_PROBLEM, format!("The native GPU window failed last time ({reason}). This launch uses {}. To retry hardware, start with LIGHTCRAFT_RENDERER=vulkan.", if safe_start { "the CPU" } else { "the explicitly selected renderer" })));
                 }
                 if let Some(port) = control_port {
                     app = app.with_control(control_server::start(port, ctx.clone()));
@@ -240,7 +252,7 @@ fn native_main() -> Result<(), String> {
                     app.library_problem = Some(problem);
                 } else if !files.is_empty() {
                     if let Err(e) = lightcraft_ui_egui::import::start_paths(&mut app, files) {
-                        app.notices.push(e);
+                        app.notices.push(Notice::new(notices::NOT_IMPORTED, e));
                     }
                     app.ui.view = lightcraft_ui_egui::state::ViewMode::PhotoGrid;
                 }
@@ -289,3 +301,6 @@ mod worker_tests {
         assert_eq!(worker_threads(Some("lots"), 4), 4);
     }
 }
+
+#[cfg(target_os = "haiku")]
+use lightcraft_ui_egui::panels::notices::{self, Notice};

@@ -9,7 +9,7 @@
 //! the edits, their undo, the dialogs and the tasks are the same objects as on the desktop, whose
 //! layout is untouched.
 
-use egui::{Rect, Ui, pos2, vec2};
+use egui::{Ui, pos2, vec2};
 use lightcraft_engine::develop::{ControlSpec, DevelopSettings, Section, Track, controls};
 use lightcraft_ui_egui::LightcraftApp;
 use lightcraft_ui_egui::i18n::tr;
@@ -43,10 +43,28 @@ impl Group {
 }
 
 /// Rendered files' white balance, relative (−100…+100), as the desktop's Edit panel shows it.
-const REL_TEMP: ControlSpec =
-    ControlSpec { id: "wb.temp", label: "Temp", section: Section::Color, min: -100.0, max: 100.0, default: 0.0, step: 1.0, decimals: 0, track: Track::Temp };
-const REL_TINT: ControlSpec =
-    ControlSpec { id: "wb.tint", label: "Tint", section: Section::Color, min: -100.0, max: 100.0, default: 0.0, step: 1.0, decimals: 0, track: Track::Tint };
+const REL_TEMP: ControlSpec = ControlSpec {
+    id: "wb.temp",
+    label: "Temp",
+    section: Section::Color,
+    min: -100.0,
+    max: 100.0,
+    default: 0.0,
+    step: 1.0,
+    decimals: 0,
+    track: Track::Temp,
+};
+const REL_TINT: ControlSpec = ControlSpec {
+    id: "wb.tint",
+    label: "Tint",
+    section: Section::Color,
+    min: -100.0,
+    max: 100.0,
+    default: 0.0,
+    step: 1.0,
+    decimals: 0,
+    track: Track::Tint,
+};
 
 fn k_to_rel(k: f64) -> f64 {
     ((1e6 / 6500.0 - 1e6 / k) / 0.8).clamp(-100.0, 100.0)
