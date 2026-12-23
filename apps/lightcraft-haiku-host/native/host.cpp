@@ -214,6 +214,26 @@ PathsOf(const BMessage* message, bool documents = false)
 #define B_DIRECT_DEVICE_PIXELS 0x00000400
 #endif
 
+// air/OS's values, spelled out for SDKs from before its compositor:
+// B_NO_DIRECT_CONNECTION (a BDirectWindow constructor's flag) and
+// B_DEVICE_PIXEL_BITMAP (a DrawBitmap() option).
+static const uint32 kNoDirectConnection = 0x00000800;
+static const uint32 kDevicePixelBitmap = 0x00001000;
+
+
+// Whether app_server composites the desktop from a buffer per window. The
+// answer holds for as long as app_server runs. Older systems lack the call.
+static bool
+IsCompositedDesktop()
+{
+	static const bool composited = [] {
+		typedef bool (*Query)();
+		Query query = (Query)dlsym(RTLD_DEFAULT, "is_composited_desktop");
+		return query != NULL && query();
+	}();
+	return composited;
+}
+
 // Keep in step with `RawDirect` in src/host.rs.
 typedef struct {
 	int32_t connected;
@@ -242,6 +262,12 @@ static int32_t sDirectRects[kMaxDirectRects * 4];
 static uint32
 DirectPresentFlags()
 {
+	// A composited window has no part of the screen to itself. Connected, it
+	// would only cost: app_server gives such a window a buffer the size of the
+	// screen and compares its pixels frame after frame, and neither draws the
+	// window's bitmaps nor reads its buffer with the GPU.
+	if (IsCompositedDesktop())
+		return kNoDirectConnection;
 	const char* present = getenv("LIGHTCRAFT_PRESENT");
 	const char* renderer = getenv("LIGHTCRAFT_RENDERER");
 	if (present == NULL || strcmp(present, "direct") != 0
@@ -287,7 +313,12 @@ public:
 					(painted.right + 1) * fScale - 1,
 					(painted.bottom + 1) * fScale - 1);
 				source = source & fBitmap->Bounds();
-				DrawBitmapAsync(fBitmap, source, painted);
+				if (IsCompositedDesktop()) {
+					DrawDevicePixels((int32)floorf(source.left),
+						(int32)floorf(source.top), (int32)ceilf(source.right) + 1,
+						(int32)ceilf(source.bottom) + 1);
+				} else
+					DrawBitmapAsync(fBitmap, source, painted);
 			}
 		}
 		// Uncovered parts (the window grew and the next frame isn't there
@@ -465,11 +496,38 @@ public:
 			ceilf(x1 / fScale) - 1, ceilf(y1 / fScale) - 1));
 	}
 
+	// Draws the frame's pixels [x0, y0, x1, y1) one to one. Only a bitmap drawn
+	// this way can go into a composited window's buffer with the GPU.
+	void DrawDevicePixels(int32 x0, int32 y0, int32 x1, int32 y1)
+	{
+		int32 width = fBitmap->Bounds().IntegerWidth() + 1;
+		int32 height = fBitmap->Bounds().IntegerHeight() + 1;
+		x1 = std::min(x1, width);
+		y1 = std::min(y1, height);
+		_DrawDevicePixels(BRect(x0, y0, x1 - 1, y1 - 1), x0, y0);
+
+		// At a fractional scale the window covers a pixel more or less
+		// depending on where it is: the last column and row fill that pixel.
+		if (fScale == floorf(fScale)
+			|| width != (int32)roundf((Bounds().Width() + 1) * fScale)
+			|| height != (int32)roundf((Bounds().Height() + 1) * fScale))
+			return;
+		if (x1 == width)
+			_DrawDevicePixels(BRect(width - 1, y0, width - 1, y1 - 1), width, y0);
+		if (y1 == height)
+			_DrawDevicePixels(BRect(x0, height - 1, x1 - 1, height - 1), x0, height);
+		if (x1 == width && y1 == height) {
+			_DrawDevicePixels(BRect(width - 1, height - 1, width - 1, height - 1),
+				width, height);
+		}
+	}
+
 	// Called with the window locked: the rectangles ([x0, y0, x1, y1) device
 	// pixels, four values each) of a frame read back from the GPU. While the
 	// window puts frames straight into the screen they are drawn at once and
 	// waited for: an update drawn later could put this frame over a newer one
-	// the GPU has put there in between.
+	// the GPU has put there in between. A composited window's are too: its
+	// buffer takes them without the detour of an update.
 	void PresentRects(const uint32_t* pixels, int32 width, int32 height,
 		const int32_t* rects, int32 count, float scale, bool direct)
 	{
@@ -504,7 +562,9 @@ public:
 			}
 			BRect logical(floorf(x0 / fScale), floorf(y0 / fScale),
 				ceilf(x1 / fScale) - 1, ceilf(y1 / fScale) - 1);
-			if (direct) {
+			if (IsCompositedDesktop())
+				DrawDevicePixels(x0, y0, x1, y1);
+			else if (direct) {
 				BRect source(logical.left * fScale, logical.top * fScale,
 					(logical.right + 1) * fScale - 1,
 					(logical.bottom + 1) * fScale - 1);
@@ -512,11 +572,20 @@ public:
 			} else
 				Invalidate(logical);
 		}
-		if (direct)
+		if (direct || IsCompositedDesktop())
 			Sync();
 	}
 
 private:
+	void _DrawDevicePixels(BRect source, int32 x, int32 y)
+	{
+		// A hair past the pixel's edge, for floats that fall just short of it.
+		BPoint to((x + 0.005f) / fScale, (y + 0.005f) / fScale);
+		DrawBitmapAsync(fBitmap, source, BRect(to.x, to.y,
+			to.x + (source.Width() + 1) / fScale - 1,
+			to.y + (source.Height() + 1) / fScale - 1), kDevicePixelBitmap);
+	}
+
 	BBitmap* fBitmap;
 	float fScale;
 };
